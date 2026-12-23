@@ -43,6 +43,7 @@ y avisa a los clientes con el formato Vectus, sin intervención manual.**
 | 🎯 **Filtra lo que importa** | Enriquece cada CVE con **NVD** (CVSS) y **EPSS** y calcula un puntaje de 0 a 100. Solo lo significativo genera aviso. |
 | ✉️ **Notifica automáticamente** | Arma el **newsletter HTML** (cuerpo del mail) y el **informe de impacto PDF** (adjunto) con la identidad Vectus y los envía a todos los contactos de clientes activos. |
 | ⏱️ **Ventana de revisión del SOC** | El SOC recibe el comunicado primero y tiene 30 minutos para revisarlo, editarlo o cancelarlo antes de que salga. |
+| 🎚️ **Alcance por cliente** | Cada cliente recibe todas las alertas altas y críticas, o solo las que afectan su stack tecnológico (menos ruido). |
 | 🛡️ **Protección Fortinet específica** | Consulta **FortiGuard** y agrega las firmas reales de IPS, antivirus, EDR y outbreak de cada CVE, más recomendaciones de hardening. |
 | 🧭 **Caso de uso SOC por alerta** | Genera `CU-SOC-NNN` con el proceso SOC (responsables y plazos), el flujo del ataque (MITRE ATT&CK), el playbook y un **runbook técnico** con consultas para Splunk, Sentinel, Wazuh, FortiSIEM, QRadar, Elastic, FortiGate, Palo Alto, Check Point, Defender y más. |
 | 📨 **Playbook por mail al SOC** | Por cada caso nuevo, el equipo recibe un mail técnico con qué hacer en cada etapa (responsable y plazo), el checklist, cómo cortar el ataque y el runbook completo adjunto. También se reenvía desde el caso. |

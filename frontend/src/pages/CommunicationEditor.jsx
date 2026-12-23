@@ -72,7 +72,8 @@ export default function CommunicationEditor() {
   const { data, error, loading, setData } = useFetch(() => api.get(`/communications/${code}`), [code])
   const mail = useFetch(() => api.get('/communications/mail-status'), [])
   const uc = useFetch(() => (data?.alert_code ? api.get(`/usecases/by-alert/${data.alert_code}`) : Promise.resolve(null)), [data?.alert_code, data?.status])
-  const rcpt = useFetch(() => api.get(`/communications/${code}/recipients`), [code, data?.status])
+  const rcptRes = useFetch(() => api.get(`/communications/${code}/recipients`), [code, data?.status])
+  const rcpt = { data: rcptRes.data?.recipients, skipped: rcptRes.data?.skipped_clients || [] }
   const [confirmSend, setConfirmSend] = useState(false)
   const [, tick] = useState(0)
   const [content, setContent] = useState(null)
@@ -339,7 +340,7 @@ export default function CommunicationEditor() {
           <div className="stack">
           <div className="card">
             <div className="card-title">Destinatarios ({rcpt.data?.length ?? 0})</div>
-            {rcpt.data?.length === 0 ? <div className="alert-box err">No hay contactos activos. Cargalos en <Link to="/clientes">Clientes</Link>.</div> : (
+            {rcpt.data?.length === 0 ? <div className="alert-box err">{rcpt.skipped.length ? 'Ningún cliente recibe esta alerta: los que tienen contactos están configurados como «solo su stack» y no usan esta tecnología.' : <>No hay contactos activos. Cargalos en <Link to="/clientes">Clientes</Link>.</>}</div> : (
               <div className="table-wrap">
                 <table className="tbl"><thead><tr><th>Cliente</th><th>Contacto</th><th>Estado</th></tr></thead>
                   <tbody>{(rcpt.data || []).map((r) => (
@@ -349,6 +350,7 @@ export default function CommunicationEditor() {
                 </table>
               </div>
             )}
+            {rcpt.skipped.length > 0 && <p className="hint" style={{ marginTop: 10 }}>No lo reciben por estar configurados como «solo su stack» y no tener esta tecnología: <b>{rcpt.skipped.join(', ')}</b>.</p>}
           </div>
           <div className="card">
             <div className="card-title">Configuración de correo</div>
@@ -393,6 +395,7 @@ export default function CommunicationEditor() {
             {pending.length === 0 && !rcpt.data?.length && (
               <div className="alert-box info">Cargá al menos un cliente con su persona de contacto en <Link to="/clientes"><b>Gestión › Clientes</b></Link> y volvé a tocar <b>Enviar a clientes</b>.</div>
             )}
+            {rcpt.skipped.length > 0 && <p className="hint" style={{ marginTop: 10 }}>No lo reciben por estar configurados como «solo su stack» y no tener esta tecnología: <b>{rcpt.skipped.join(', ')}</b>.</p>}
             <div className="chips" style={{ maxHeight: 220, overflowY: 'auto' }}>
               {byClient.map(([client, n]) => (
                 <span key={client} className="chip" style={{ cursor: 'default' }}>{client}<span className="badge b-info" style={{ marginLeft: 4 }}>{n} contacto{n > 1 ? 's' : ''}</span></span>

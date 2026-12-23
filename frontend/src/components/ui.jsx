@@ -162,3 +162,80 @@ export function EmailChips({ value, onChange, disabled, placeholder = 'nombre@ve
     </div>
   )
 }
+
+// ---------------------------------------------------------------- Combo: selector con búsqueda
+// Lista desplegable que filtra mientras se escribe. Acepta un valor que no esté en la lista
+// (allowCustom) para no trabar la carga. La lista se dibuja en un portal (position: fixed)
+// para que no la recorte el scroll de los modales ni de las tarjetas.
+// options: [{ value, label?, hint?, group? }]
+export function Combo({ value, onChange, options, placeholder, allowCustom = true, emptyLabel, autoFocus, required, maxItems = 80 }) {
+  const ref = useRef(null)
+  const listRef = useRef(null)
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState(null)       // null = mostrando el valor elegido
+  const [hi, setHi] = useState(0)
+  const [rect, setRect] = useState(null)
+
+  const norm = (t) => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  const q = norm(query ?? '')
+  const filtered = (options || []).filter((o) => !q || norm(o.label || o.value).includes(q) || norm(o.hint).includes(q)).slice(0, maxItems)
+  const exact = (options || []).some((o) => norm(o.value) === q)
+  const items = [...filtered]
+  if (allowCustom && query && query.trim() && !exact) items.push({ value: query.trim(), label: `Usar «${query.trim()}»`, custom: true })
+
+  const place = () => { const r = ref.current?.getBoundingClientRect(); if (r) setRect({ left: r.left, top: r.bottom + 4, width: r.width, up: window.innerHeight - r.bottom < 260 && r.top > 260, bottomUp: window.innerHeight - r.top + 4 }) }
+  const show = () => { place(); setOpen(true); setHi(0) }
+  const pick = (o) => { onChange(o.value); setQuery(null); setOpen(false) }
+
+  useEffect(() => {
+    if (!open) return undefined
+    // Al salir sin elegir, lo escrito queda como valor (si se permiten valores nuevos)
+    const close = (e) => {
+      if (ref.current?.contains(e.target) || listRef.current?.contains(e.target)) return
+      setQuery((cur) => { if (allowCustom && cur && cur.trim()) onChange(cur.trim()); return null })
+      setOpen(false)
+    }
+    const move = () => place()
+    document.addEventListener('mousedown', close)
+    window.addEventListener('resize', move)
+    window.addEventListener('scroll', move, true)
+    return () => { document.removeEventListener('mousedown', close); window.removeEventListener('resize', move); window.removeEventListener('scroll', move, true) }
+  }, [open, allowCustom, onChange])
+
+  useEffect(() => { listRef.current?.querySelector('.combo-opt.hi')?.scrollIntoView({ block: 'nearest' }) }, [hi])
+
+  const onKey = (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); if (!open) show(); else setHi((h) => Math.min(h + 1, items.length - 1)) }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setHi((h) => Math.max(h - 1, 0)) }
+    else if (e.key === 'Enter' && open) { e.preventDefault(); if (items[hi]) pick(items[hi]) }
+    else if (e.key === 'Escape') { setOpen(false); setQuery(null) }
+    else if (e.key === 'Enter' && !open && allowCustom && query && query.trim()) { e.preventDefault(); onChange(query.trim()); setQuery(null) }
+    else if (e.key === 'Tab' && open && query && items[hi]) pick(items[hi])
+  }
+
+  // Sin valor elegido el campo queda vacío (se ve el placeholder), así lo que se escribe no se mezcla con un texto previo
+  const shown = query ?? (value ? ((options || []).find((o) => o.value === value)?.label || value) : '')
+  let lastGroup = null
+  return (
+    <div className="combo" ref={ref}>
+      <input value={shown} placeholder={placeholder} autoFocus={autoFocus} required={required}
+        onFocus={(e) => { e.target.select(); show() }} onClick={() => !open && show()} onKeyDown={onKey}
+        onChange={(e) => { setQuery(e.target.value); setHi(0); if (!open) show(); if (!e.target.value) onChange('') }} />
+      {value && <button type="button" className="combo-clear" tabIndex={-1} title="Borrar" onClick={() => { onChange(''); setQuery(null); ref.current?.querySelector('input')?.focus() }}>×</button>}
+      <span className="combo-caret" aria-hidden>▾</span>
+      {open && rect && createPortal(
+        <div ref={listRef} className="combo-list" style={{ left: rect.left, width: rect.width, ...(rect.up ? { bottom: rect.bottomUp } : { top: rect.top }) }}>
+          {items.length === 0 && <div className="combo-empty">{emptyLabel || 'Sin coincidencias'}</div>}
+          {items.map((o, i) => {
+            const head = o.group && o.group !== lastGroup ? <div className="combo-group" key={`g-${o.group}`}>{o.group}</div> : null
+            lastGroup = o.group || lastGroup
+            return [head,
+              <div key={`${o.value}-${i}`} className={`combo-opt ${i === hi ? 'hi' : ''} ${o.value === value ? 'sel' : ''} ${o.custom ? 'custom' : ''}`}
+                onMouseEnter={() => setHi(i)} onMouseDown={(e) => { e.preventDefault(); pick(o) }}>
+                <span>{o.label || o.value}</span>{o.hint && <span className="combo-hint">{o.hint}</span>}
+              </div>]
+          })}
+        </div>, document.body)}
+    </div>
+  )
+}

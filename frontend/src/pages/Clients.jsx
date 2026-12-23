@@ -3,9 +3,10 @@ import { api } from '../api'
 import { useAuth } from '../auth'
 import { usePageHeader } from '../components/Layout'
 import { IconPlus, IconRefresh, IconTrash } from '../components/icons'
-import { Empty, ErrorBox, Loading, Modal, useFetch, useToast } from '../components/ui'
+import { Combo, Empty, ErrorBox, Loading, Modal, useFetch, useToast } from '../components/ui'
+import { COUNTRIES, SECTORS } from '../catalogs'
 
-const EMPTY_CLIENT = { name: '', country: '', sector: '', contact_email: '' }
+const EMPTY_CLIENT = { name: '', country: '', sector: '', contact_email: '', alert_scope: 'todas' }
 const EMPTY_TECH = { vendor: '', product: '', version: '', internet_exposed: false }
 const EMPTY_CONTACT = { name: '', email: '', position: '' }
 
@@ -22,17 +23,29 @@ export default function Clients() {
   const [newClient, setNewClient] = useState(null)
   const [editClient, setEditClient] = useState(null)
   const [tech, setTech] = useState(EMPTY_TECH)
-  const [suggest, setSuggest] = useState([])
+  const [products, setProducts] = useState([])
   const [dirty, setDirty] = useState(false)
+  const vendors = useFetch(() => api.get('/catalog/vendor-list'), [])
+  const frequent = useFetch(() => api.get('/catalog/vendors?limit=40'), [])
 
   const sel = data?.find((c) => c.id === selId) || data?.[0]
 
+  // Productos del fabricante elegido (nombres exactos de CISA)
   useEffect(() => {
-    const term = `${tech.vendor} ${tech.product}`.trim()
-    if (term.length < 2) { setSuggest([]); return undefined }
-    const t = setTimeout(() => api.get(`/catalog/vendors?q=${encodeURIComponent(tech.vendor || tech.product)}`).then(setSuggest).catch(() => {}), 250)
+    if (!tech.vendor.trim()) { setProducts([]); return undefined }
+    const t = setTimeout(() => api.get(`/catalog/products?vendor=${encodeURIComponent(tech.vendor.trim())}`).then(setProducts).catch(() => setProducts([])), 200)
     return () => clearTimeout(t)
-  }, [tech.vendor, tech.product])
+  }, [tech.vendor])
+
+  // Si el cliente solo recibe alertas de su stack, el inventario es necesario: se muestra abierto
+  useEffect(() => { if (sel?.alert_scope === 'stack') setShowInventory(true) }, [sel?.id, sel?.alert_scope])
+
+  const vendorOptions = (vendors.data || []).map((v) => ({ value: v.vendor, hint: `${v.count} en KEV` }))
+  const productOptions = [{ value: '', label: 'Todos los productos del fabricante' },
+    ...products.map((p) => ({ value: p.product, hint: `${p.count} en KEV` }))]
+  const quick = (frequent.data || []).filter((f) => !/multiple products/i.test(f.product)).slice(0, 16)
+  const hasTech = (v, p) => sel?.technologies.some((t) => t.vendor.toLowerCase() === v.toLowerCase() && (t.product || '').toLowerCase() === (p || '').toLowerCase())
+  const addQuick = (f) => run(() => api.post(`/clients/${sel.id}/technologies`, [{ vendor: f.vendor, product: f.product, version: null, internet_exposed: false }]), `${f.vendor} ${f.product} agregado`).then((ok) => ok && setDirty(true))
 
   const run = async (fn, okMsg) => {
     try { await fn(); if (okMsg) toast(okMsg); await reload(true); return true } catch (e) { toast(e.message, 'err'); return false }
@@ -117,6 +130,9 @@ export default function Clients() {
                   <div className="row wrap" style={{ marginTop: 8 }}>
                     {sel.sector && <span className="badge b-muted">{sel.sector}</span>}
                     {sel.country && <span className="badge b-muted">{sel.country}</span>}
+                    {sel.alert_scope === 'stack'
+                      ? <span className="badge b-cyan" title="Solo recibe las alertas que afectan las tecnologías cargadas en su inventario">Solo su stack</span>
+                      : <span className="badge b-info" title="Recibe todas las alertas altas y críticas">Todas las alertas</span>}
                     {!sel.active && <span className="badge b-warn">Inactivo</span>}
                   </div>
                 </div>
@@ -128,6 +144,12 @@ export default function Clients() {
                 {isAdmin && <button className="btn btn-sm btn-danger" onClick={() => setConfirmDel(true)} title="Solo administradores"><IconTrash />Eliminar</button>}
               </div>
             </div>
+
+            {sel.alert_scope === 'stack' && sel.technologies.length === 0 && (
+              <div className="alert-box err">
+                Este cliente solo recibe las alertas de <b>su stack tecnológico</b>, pero todavía no tiene tecnologías cargadas: <b>no le va a llegar ninguna alerta</b>. Cargalas abajo, en <b>Inventario tecnológico</b>.
+              </div>
+            )}
 
             <div className="card">
               <div className="card-title">Contactos que reciben las alertas <span className="spacer" /><span className="mono dim" style={{ fontSize: 10 }}>{sel.contacts.filter((x) => x.active).length} activo(s)</span></div>
@@ -162,10 +184,12 @@ export default function Clients() {
 
             <div className="card" style={{ padding: showInventory ? 22 : '16px 22px' }}>
               <div className="row" style={{ cursor: 'pointer' }} onClick={() => setShowInventory((v) => !v)}>
-                <div className="card-title" style={{ margin: 0 }}>Inventario tecnológico <span className="badge b-muted">opcional</span> <span className="badge b-info">{sel.technologies.length}</span></div>
+                <div className="card-title" style={{ margin: 0 }}>Inventario tecnológico {sel.alert_scope === 'stack' ? <span className="badge b-cyan">define qué recibe</span> : <span className="badge b-muted">opcional</span>} <span className="badge b-info">{sel.technologies.length}</span></div>
                 <span className="spacer" /><span className="mono dim" style={{ fontSize: 11 }}>{showInventory ? 'OCULTAR ▲' : 'MOSTRAR ▼'}</span>
               </div>
-              {showInventory && <p className="hint" style={{ margin: '12px 0 4px' }}>No es obligatorio: las alertas se envían a todos los contactos igual. Si cargás las tecnologías del cliente, la alerta sube de prioridad y el informe indica qué clientes están afectados.</p>}
+              {showInventory && <p className="hint" style={{ margin: '12px 0 4px' }}>{sel.alert_scope === 'stack'
+                ? 'Este cliente solo recibe las alertas de los fabricantes y productos que cargues acá. Además, la alerta sube de prioridad cuando afecta su stack.'
+                : 'No es obligatorio: este cliente recibe todas las alertas igual. Si cargás sus tecnologías, la alerta sube de prioridad y el informe indica qué clientes están afectados.'}</p>}
             </div>
 
             {showInventory && <div className="card">
@@ -191,18 +215,31 @@ export default function Clients() {
             {canWrite && showInventory && (
               <form className="card" onSubmit={addTech}>
                 <div className="card-title">Agregar tecnología</div>
+                {quick.length > 0 && <>
+                  <div className="lbl" style={{ marginBottom: 6 }}>Más frecuentes en el catálogo de CISA · un clic para agregar</div>
+                  <div className="quick-tech">
+                    {quick.map((f) => {
+                      const on = hasTech(f.vendor, f.product)
+                      return <button type="button" key={`${f.vendor}|${f.product}`} className={on ? 'on' : ''} disabled={on} title={on ? 'Ya está en el inventario' : `${f.count} vulnerabilidades explotadas en KEV`}
+                        onClick={() => addQuick(f)}>{on ? '✓ ' : '+ '}{f.vendor} · {f.product}</button>
+                    })}
+                  </div>
+                </>}
                 <div className="form-grid">
-                  <div className="fg"><label>Fabricante <span className="req">*</span></label><input list="vendors" value={tech.vendor} onChange={(e) => setTech({ ...tech, vendor: e.target.value })} placeholder="Microsoft, Fortinet, Cisco…" required /></div>
-                  <div className="fg"><label>Producto</label><input list="products" value={tech.product} onChange={(e) => setTech({ ...tech, product: e.target.value })} placeholder="Vacío = todo el fabricante" /></div>
+                  <div className="fg"><label>Fabricante <span className="req">*</span></label>
+                    <Combo value={tech.vendor} onChange={(v) => setTech({ ...tech, vendor: v, product: '' })} options={vendorOptions}
+                      placeholder="Elegí o buscá: Microsoft, Fortinet, Apache…" emptyLabel="No está en el catálogo de CISA: podés usarlo igual" /></div>
+                  <div className="fg"><label>Producto o framework</label>
+                    <Combo value={tech.product} onChange={(v) => setTech({ ...tech, product: v })} options={tech.vendor ? productOptions : []}
+                      placeholder={tech.vendor ? 'Todos los productos del fabricante' : 'Primero elegí el fabricante'}
+                      emptyLabel={tech.vendor ? 'Sin productos de este fabricante en KEV: podés escribir uno' : 'Primero elegí el fabricante'} /></div>
                   <div className="fg"><label>Versión</label><input value={tech.version} onChange={(e) => setTech({ ...tech, version: e.target.value })} placeholder="Opcional" /></div>
                   <div className="fg" style={{ justifyContent: 'flex-end' }}>
                     <label className="check"><input type="checkbox" checked={tech.internet_exposed} onChange={(e) => setTech({ ...tech, internet_exposed: e.target.checked })} />Expuesta a internet</label>
                   </div>
                 </div>
-                <datalist id="vendors">{[...new Set(suggest.map((s) => s.vendor))].map((v) => <option key={v} value={v} />)}</datalist>
-                <datalist id="products">{suggest.filter((s) => !tech.vendor || s.vendor.toLowerCase().includes(tech.vendor.toLowerCase())).map((s) => <option key={`${s.vendor}-${s.product}`} value={s.product}>{s.vendor} · {s.count} en KEV</option>)}</datalist>
                 <div className="row" style={{ marginTop: 16 }}>
-                  <p className="hint">Las sugerencias usan los nombres exactos del catálogo de CISA, así las coincidencias son precisas.</p>
+                  <p className="hint">Las opciones usan los nombres exactos del catálogo de CISA, así las coincidencias son precisas. Si algo no está, escribilo igual.</p>
                   <span className="spacer" />
                   <button className="btn btn-primary" disabled={!tech.vendor.trim()}><IconPlus />Agregar</button>
                 </div>
@@ -225,19 +262,32 @@ export default function Clients() {
   )
 }
 
-const clean = (c) => ({ name: c.name.trim(), country: c.country || null, sector: c.sector || null })
+const clean = (c) => ({ name: c.name.trim(), country: c.country || null, sector: c.sector || null, alert_scope: c.alert_scope || 'todas' })
 
 function ClientModal({ title, value, onChange, onClose, onSave }) {
-  const set = (k) => (e) => onChange({ ...value, [k]: e.target.value })
+  const set = (k) => (v) => onChange({ ...value, [k]: v })
+  const scope = value.alert_scope || 'todas'
   return (
     <Modal title={title} onClose={onClose} actions={<>
       <button className="btn btn-secondary" onClick={onClose}>Cancelar</button>
       <button className="btn btn-primary" onClick={onSave} disabled={!value.name.trim()}>Guardar</button>
     </>}>
       <div className="form-grid">
-        <div className="fg full"><label>Empresa <span className="req">*</span></label><input value={value.name} onChange={set('name')} autoFocus /></div>
-        <div className="fg"><label>País</label><input value={value.country || ''} onChange={set('country')} /></div>
-        <div className="fg"><label>Rubro</label><input value={value.sector || ''} onChange={set('sector')} /></div>
+        <div className="fg full"><label>Empresa <span className="req">*</span></label><input value={value.name} onChange={(e) => set('name')(e.target.value)} autoFocus /></div>
+        <div className="fg"><label>País</label><Combo value={value.country || ''} onChange={set('country')} options={COUNTRIES} placeholder="Elegí o escribí" /></div>
+        <div className="fg"><label>Rubro</label><Combo value={value.sector || ''} onChange={set('sector')} options={SECTORS} placeholder="Elegí o escribí" /></div>
+        <div className="fg full"><label>Qué alertas recibe</label>
+          <div className="stack" style={{ gap: 8 }}>
+            <label className={`scope-opt ${scope === 'todas' ? 'on' : ''}`}>
+              <input type="radio" name="scope" checked={scope === 'todas'} onChange={() => set('alert_scope')('todas')} />
+              <span><b>Todas las alertas altas y críticas</b><br /><span className="dim">Recibe cada vulnerabilidad significativa que publica CISA, use o no esa tecnología.</span></span>
+            </label>
+            <label className={`scope-opt ${scope === 'stack' ? 'on' : ''}`}>
+              <input type="radio" name="scope" checked={scope === 'stack'} onChange={() => set('alert_scope')('stack')} />
+              <span><b>Solo las que afectan su stack tecnológico</b><br /><span className="dim">Recibe únicamente las alertas de los fabricantes y productos cargados en su inventario. Menos ruido, pero hay que mantener el inventario al día.</span></span>
+            </label>
+          </div>
+        </div>
       </div>
     </Modal>
   )

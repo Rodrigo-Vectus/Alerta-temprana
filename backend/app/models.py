@@ -95,6 +95,8 @@ class Client(Base):
     country: Mapped[str | None] = mapped_column(String(64))
     sector: Mapped[str | None] = mapped_column(String(128))
     contact_email: Mapped[str | None] = mapped_column(String(255))
+    # Qué alertas recibe: "todas" (altas y críticas) o "stack" (solo las que afectan su inventario)
+    alert_scope: Mapped[str] = mapped_column(String(16), default="todas", server_default="todas")
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 

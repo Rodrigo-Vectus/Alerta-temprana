@@ -17,6 +17,7 @@ def init_db():
 
 
 MIGRATIONS = [
+    "ALTER TABLE clients ADD COLUMN IF NOT EXISTS alert_scope VARCHAR(16) NOT NULL DEFAULT 'todas'",
     "ALTER TABLE communications ADD COLUMN IF NOT EXISTS scheduled_at TIMESTAMPTZ",
     "ALTER TABLE communications ADD COLUMN IF NOT EXISTS auto BOOLEAN DEFAULT FALSE",
     "CREATE INDEX IF NOT EXISTS ix_communications_scheduled_at ON communications (scheduled_at)",

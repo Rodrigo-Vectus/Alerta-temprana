@@ -49,17 +49,36 @@ def local_hhmm(dt):
     return dt.astimezone(TZ).strftime("%H:%M")
 
 
-def recipients(db):
-    """Contactos activos de clientes activos, sin duplicados."""
-    rows = db.execute(select(ClientContact.email, ClientContact.name, Client.name)
+def recipients(db, kev=None, with_skipped=False):
+    """Contactos activos de clientes activos, sin duplicados.
+    Si se indica la vulnerabilidad (kev), los clientes con alcance «stack» solo entran cuando
+    su inventario coincide con ella; el resto (alcance «todas») recibe siempre."""
+    from app.models import ClientTechnology
+    from app.scoring import match_clients
+
+    clients = db.scalars(select(Client).where(Client.active.is_(True))).all()
+    stack_ids = {c.id for c in clients if (c.alert_scope or "todas") == "stack"}
+    matched = set()
+    if kev is not None and stack_ids:
+        techs = db.execute(select(ClientTechnology, Client.name).join(Client, Client.id == ClientTechnology.client_id)
+                           .where(ClientTechnology.client_id.in_(stack_ids))).all()
+        matched = {m["client_id"] for m in match_clients(kev, techs)}
+    excluded = stack_ids - matched if kev is not None else set()
+
+    rows = db.execute(select(ClientContact.email, ClientContact.name, Client.name, Client.id)
                       .join(Client, Client.id == ClientContact.client_id)
                       .where(Client.active.is_(True), ClientContact.active.is_(True))
                       .order_by(Client.name, ClientContact.email)).all()
     seen, out = set(), []
-    for email, name, client in rows:
-        if email not in seen:
-            seen.add(email)
-            out.append({"email": email, "name": name, "client": client})
+    for email, name, client, cid in rows:
+        if cid in excluded or email in seen:
+            continue
+        seen.add(email)
+        out.append({"email": email, "name": name, "client": client,
+                    "motivo": "stack" if cid in matched else "todas"})
+    if with_skipped:
+        skipped = sorted(c.name for c in clients if c.id in excluded)
+        return out, skipped
     return out
 
 
@@ -139,7 +158,8 @@ def notify_soc(db, comm, cfg):
     soc = cfg.get("soc_emails") or []
     if not soc or not mailer.is_configured():
         return
-    rcpts = recipients(db)
+    alert = db.get(Alert, comm.alert_id)
+    rcpts = recipients(db, db.get(KevVulnerability, alert.cve_id) if alert else None)
     if comm.status == "programado" and comm.scheduled_at:
         when = local_hhmm(comm.scheduled_at)
         text = (f"Este comunicado se enviará automáticamente a las {when} a {len(rcpts)} contacto(s) "
@@ -181,7 +201,8 @@ def _dispatch(db, comm):
     cfg = get_settings(db)
     alert = db.get(Alert, comm.alert_id)
     already = {to for s in (comm.sends or []) if s.get("tipo") == "clientes" and s.get("ok") for to in s["to"]}
-    pending = [r for r in recipients(db) if r["email"] not in already]
+    kev = db.get(KevVulnerability, alert.cve_id) if alert else None
+    pending = [r for r in recipients(db, kev) if r["email"] not in already]
     if not mailer.is_configured():
         comm.status = "error"
         comm.sends = list(comm.sends or []) + [{"fecha": now_utc().isoformat(timespec="seconds"), "tipo": "clientes",

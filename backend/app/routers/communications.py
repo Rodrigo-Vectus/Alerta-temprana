@@ -175,10 +175,11 @@ def update_content(code: str, body: ContentIn, user: User = Depends(get_current_
 @router.get("/{code}/recipients")
 def comm_recipients(code: str):
     with SessionLocal() as db:
-        comm, _, _ = _load(db, code)
-        rc = recipients(db)
+        comm, _, kev = _load(db, code)
+        rc, skipped = recipients(db, kev, with_skipped=True)
         sent_ok = {to for s in (comm.sends or []) if s.get("tipo") == "clientes" and s.get("ok") for to in s["to"]}
-        return [{**r, "sent": r["email"] in sent_ok} for r in rc]
+        return {"recipients": [{**r, "sent": r["email"] in sent_ok} for r in rc],
+                "skipped_clients": skipped}
 
 
 @router.post("/{code}/send-now")
@@ -188,8 +189,9 @@ def send_now(code: str, user: User = Depends(get_current_user)):
     _require_write(user)
     with SessionLocal() as db:
         comm, alert, kev = _load(db, code)
-        if not recipients(db):
-            raise HTTPException(400, "No hay contactos activos cargados en Clientes")
+        if not recipients(db, kev):
+            raise HTTPException(400, "No hay destinatarios para esta alerta: no hay contactos activos o los clientes "
+                                     "que reciben solo su stack no tienen esta tecnología")
         if not mailer.is_configured():
             raise HTTPException(400, "El correo no está configurado en el servidor")
         prev = comm.status

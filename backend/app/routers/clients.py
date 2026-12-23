@@ -17,6 +17,7 @@ class ClientIn(BaseModel):
     country: str | None = None
     sector: str | None = None
     contact_email: str | None = None
+    alert_scope: str = "todas"
 
 
 class ClientUpdate(BaseModel):
@@ -24,7 +25,17 @@ class ClientUpdate(BaseModel):
     country: str | None = None
     sector: str | None = None
     contact_email: str | None = None
+    alert_scope: str | None = None
     active: bool | None = None
+
+
+SCOPES = ("todas", "stack")
+
+
+def _scope(v):
+    if v is not None and v not in SCOPES:
+        raise HTTPException(400, "Alcance inválido: usá «todas» o «stack»")
+    return v
 
 
 class WatchIn(BaseModel):
@@ -66,6 +77,7 @@ def _client(db, c):
     techs = db.scalars(select(ClientTechnology).where(ClientTechnology.client_id == c.id)).all()
     contacts = db.scalars(select(ClientContact).where(ClientContact.client_id == c.id).order_by(ClientContact.name, ClientContact.email)).all()
     return {"id": c.id, "name": c.name, "country": c.country, "sector": c.sector, "active": c.active,
+            "alert_scope": c.alert_scope or "todas",
             "contacts": [{"id": x.id, "name": x.name, "email": x.email, "position": x.position, "active": x.active} for x in contacts],
             "technologies": [{"id": t.id, "vendor": t.vendor, "product": t.product, "version": t.version,
                               "internet_exposed": t.internet_exposed} for t in techs]}
@@ -90,6 +102,7 @@ def list_clients():
 @router.post("/clients", status_code=201)
 def create_client(body: ClientIn):
     with SessionLocal() as db:
+        _scope(body.alert_scope)
         c = Client(**body.model_dump())
         db.add(c)
         try:
@@ -106,6 +119,7 @@ def update_client(client_id: int, body: ClientUpdate):
         c = db.get(Client, client_id)
         if not c:
             raise HTTPException(404, "Cliente no encontrado")
+        _scope(body.alert_scope)
         for k, v in body.model_dump(exclude_none=True).items():
             setattr(c, k, v)
         try:
@@ -228,6 +242,25 @@ def delete_watch(watch_id: int):
             raise HTTPException(404, "No encontrado")
         db.delete(w)
         db.commit()
+
+
+@router.get("/catalog/vendor-list")
+def catalog_vendor_list():
+    """Todos los fabricantes del catálogo de CISA, con cuántas vulnerabilidades explotadas tiene cada uno."""
+    with SessionLocal() as db:
+        rows = db.execute(select(KevVulnerability.vendor_project, func.count())
+                          .group_by(KevVulnerability.vendor_project).order_by(func.count().desc())).all()
+        return [{"vendor": v, "count": n} for v, n in rows]
+
+
+@router.get("/catalog/products")
+def catalog_products(vendor: str):
+    """Productos de un fabricante tal como los nombra CISA."""
+    with SessionLocal() as db:
+        rows = db.execute(select(KevVulnerability.product, func.count())
+                          .where(func.lower(KevVulnerability.vendor_project) == vendor.strip().lower())
+                          .group_by(KevVulnerability.product).order_by(func.count().desc())).all()
+        return [{"product": p, "count": n} for p, n in rows]
 
 
 @router.get("/catalog/vendors")
