@@ -45,7 +45,8 @@ services:
 
   gotenberg:
     # Conversor DOCX -> PDF (LibreOffice). Solo accesible desde la red interna de Docker.
-    image: gotenberg/gotenberg:8
+    build: ./gotenberg          # gotenberg/gotenberg:8 + tipografía Lato
+    image: ${COMPOSE_PROJECT_NAME:-vectus-sat}-gotenberg
     restart: unless-stopped
     # LibreOffice arranca con el contenedor y no se reinicia cada 10 conversiones
     # (evita que algunos PDF tarden mucho más que otros por arrancar en frío)

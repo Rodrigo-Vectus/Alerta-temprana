@@ -366,6 +366,7 @@ Solo pueden ingresar los correos cargados en **Administración › Usuarios**. A
 ├── docker-compose.yml
 ├── .env.example               # variables documentadas (el .env real no se versiona)
 ├── nginx/default.conf         # proxy, límite de login y cabeceras
+├── gotenberg/                 # conversor DOCX → PDF con la tipografía Lato (SIL OFL)
 ├── backend/
 │   └── app/
 │       ├── main.py            # API FastAPI

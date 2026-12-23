@@ -10,7 +10,7 @@
 #    backend/          → recompila la imagen de la API y reinicia API + worker
 #    frontend/         → recompila solo la consola web
 #    nginx/            → reinicia solo nginx (sin compilar)
-#    docker-compose.yml, Dockerfiles, requirements, package.json → todo
+#    docker-compose.yml, Dockerfiles, requirements, package.json, gotenberg/ (fuentes) → todo
 #    README, docs, install.sh, update.sh → nada que reiniciar
 # =============================================================================
 set -euo pipefail
@@ -50,7 +50,7 @@ fi
 has() { [[ $FULL -eq 1 ]] || grep -qE "$1" <<<"$CHANGED"; }
 
 # ---------- 2. decidir qué actualizar -----------------------------------------
-if has '^(docker-compose\.yml|backend/Dockerfile|backend/requirements\.txt|frontend/Dockerfile|frontend/package(-lock)?\.json)$'; then
+if has '^(docker-compose\.yml|backend/Dockerfile|backend/requirements\.txt|frontend/Dockerfile|frontend/package(-lock)?\.json|gotenberg/.*)$'; then
   step "Cambió la estructura: se reconstruye todo"
   docker compose up -d --build
 else

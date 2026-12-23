@@ -112,7 +112,42 @@ def _widths(table, cms):
                 par.paragraph_format.space_before = Pt(0)
 
 
-def _font(run, name="Calibri", size=11, bold=None, color=None, italic=None):
+# Tipografía institucional de los informes. En el PDF se incrusta (Gotenberg la tiene instalada);
+# quien abra el DOCX sin Lato instalada verá la fuente de reemplazo de su Word.
+FONT = "Lato"
+
+
+def _set_rfonts(rpr, name=FONT):
+    rf = rpr.get_or_add_rFonts()
+    for attr in ("w:ascii", "w:hAnsi", "w:eastAsia", "w:cs"):
+        rf.set(qn(attr), name)
+    for attr in ("w:asciiTheme", "w:hAnsiTheme", "w:eastAsiaTheme", "w:cstheme"):
+        if rf.get(qn(attr)) is not None:
+            del rf.attrib[qn(attr)]
+
+
+def _use_font_everywhere(doc):
+    """Lato por defecto en todo el documento: valores por defecto, estilos (Normal, títulos,
+    índice, encabezado, pie, tablas) y tema, para que nada caiga en Calibri/Cambria."""
+    styles_el = doc.styles.element
+    defaults = styles_el.find(qn("w:docDefaults"))
+    if defaults is not None:
+        rpr_default = defaults.find(qn("w:rPrDefault"))
+        if rpr_default is not None:
+            rpr = rpr_default.find(qn("w:rPr"))
+            if rpr is not None:
+                _set_rfonts(rpr)
+    for st in doc.styles:
+        try:
+            el = st.element
+        except Exception:  # noqa: BLE001
+            continue
+        if el.tag != qn("w:style") or el.get(qn("w:type")) not in ("paragraph", "character", "table"):
+            continue
+        _set_rfonts(el.get_or_add_rPr())
+
+
+def _font(run, name=FONT, size=11, bold=None, color=None, italic=None):
     run.font.name = name
     run._element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"), name)
     run.font.size = Pt(size)
@@ -140,7 +175,7 @@ def _heading(doc, n, text):
     p.paragraph_format.space_before = Pt(18)
     p.paragraph_format.space_after = Pt(8)
     p.paragraph_format.keep_with_next = True
-    _font(p.add_run(f"{n}. {text}"), name="Cambria", size=16, bold=False, color=HEAD)
+    _font(p.add_run(f"{n}. {text}"), name=FONT, size=16, bold=False, color=HEAD)
     return p
 
 
@@ -197,10 +232,9 @@ def build_docx(c: dict) -> bytes:
     doc = Document()
 
     # Estilo base
+    _use_font_everywhere(doc)
     normal = doc.styles["Normal"]
-    normal.font.name = "Calibri"
     normal.font.size = Pt(11)
-    normal.element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"), "Calibri")
     doc.core_properties.title = f"Informe de impacto - {c['title']}"
     doc.core_properties.author = "Grupo Vectus"
     doc.core_properties.subject = c.get("technical", {}).get("cve", "")
