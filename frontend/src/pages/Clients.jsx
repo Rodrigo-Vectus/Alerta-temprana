@@ -48,7 +48,7 @@ export default function Clients() {
   const vendorOptions = [...(vendors.data || [])].sort((a, b) => a.vendor.localeCompare(b.vendor, 'es', { sensitivity: 'base' }))
     .map((v) => {
       const off = whole.has(lc(v.vendor))
-      return { value: v.vendor, group: letter(v.vendor), hint: off ? 'ya cargado' : `${v.count} en KEV`, disabled: off,
+      return { value: v.vendor, group: letter(v.vendor), hint: off ? 'ya cargado' : v.count ? `${v.count} en KEV` : 'sin alertas aún', disabled: off,
         disabledTitle: 'Ya está cargado completo (todo el fabricante)' }
     })
   const vendorWhole = whole.has(lc(tech.vendor))
@@ -56,7 +56,7 @@ export default function Clients() {
     { value: '', label: 'Todos los productos del fabricante', disabled: vendorWhole, hint: vendorWhole ? 'ya cargado' : undefined, disabledTitle: 'Ya está cargado' },
     ...[...products].sort((a, b) => a.product.localeCompare(b.product, 'es', { sensitivity: 'base' })).map((p) => {
       const off = vendorWhole || loaded.has(`${lc(tech.vendor)}|${lc(p.product)}`)
-      return { value: p.product, hint: off ? 'ya cargado' : `${p.count} en KEV`, disabled: off,
+      return { value: p.product, hint: off ? 'ya cargado' : p.count ? `${p.count} en KEV` : 'sin alertas aún', disabled: off,
         disabledTitle: vendorWhole ? 'El fabricante ya está cargado completo' : 'Ya está en el inventario' }
     })]
   const dupTech = tech.vendor.trim() && (vendorWhole || loaded.has(`${lc(tech.vendor)}|${lc(tech.product)}`))
@@ -249,7 +249,7 @@ export default function Clients() {
                       placeholder="Elegí el fabricante" emptyLabel="No está en el catálogo de CISA" /></div>
                   <div className="fg"><label>Producto o framework</label>
                     <Combo value={tech.product} onChange={(v) => setTech({ ...tech, product: v })} options={tech.vendor ? productOptions : []}
-                      searchInList={productOptions.length > 12} maxItems={Infinity} searchPlaceholder={`Buscar entre ${productOptions.length - 1} productos…`}
+                      searchInList={productOptions.length > 8} maxItems={Infinity} searchPlaceholder={`Buscar entre ${productOptions.length - 1} productos…`}
                       placeholder={tech.vendor ? 'Todos los productos del fabricante' : 'Primero elegí el fabricante'}
                       emptyLabel={tech.vendor ? 'Sin productos de este fabricante en KEV: podés escribir uno' : 'Primero elegí el fabricante'} /></div>
                   <div className="fg"><label>Versión</label><input value={tech.version} onChange={(e) => setTech({ ...tech, version: e.target.value })} placeholder="Opcional" /></div>
@@ -258,7 +258,7 @@ export default function Clients() {
                   </div>
                 </div>
                 <div className="row" style={{ marginTop: 16 }}>
-                  <p className="hint">Las opciones usan los nombres exactos del catálogo de CISA, así las coincidencias son precisas. Si algo no está, escribilo igual.</p>
+                  <p className="hint">Las opciones combinan el catálogo de CISA KEV («N en KEV») con el portafolio completo de los principales fabricantes («sin alertas aún»). Si algo no está, buscalo y elegí «Usar…».</p>
                   <span className="spacer" />
                   {dupTech && <span className="hint" style={{ color: 'var(--warn, #d97706)' }}>{vendorWhole ? `${tech.vendor} ya está cargado completo` : 'Ya está en el inventario'}</span>}
                   <button className="btn btn-primary" disabled={!tech.vendor.trim() || dupTech}><IconPlus />Agregar</button>

@@ -49,6 +49,9 @@ def _now_iso():
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+from app.product_catalog import name_variants  # noqa: E402
+
+
 def _wb(needle, hay):
     """Coincidencia por palabra completa (evita que 'SAP' matchee 'Sapido')."""
     needle, hay = (needle or "").strip().lower(), (hay or "").lower()
@@ -85,7 +88,8 @@ def match_clients(kev, techs):
         if not (_wb(tech.vendor, kev.vendor_project) or _wb(kev.vendor_project, tech.vendor)):
             continue
         tp, kp = (tech.product or "").strip(), kev.product or ""
-        if tp in ("", "*") or kp.lower() == "multiple products" or _wb(tp, kp) or _wb(kp, tp):
+        if tp in ("", "*") or kp.lower() == "multiple products" or _wb(kp, tp) \
+                or any(_wb(n, kp) for n in name_variants(tp)):
             out.append({"client_id": tech.client_id, "client": cname, "vendor": tech.vendor,
                         "product": tp or "*", "version": tech.version,
                         "internet_exposed": tech.internet_exposed})

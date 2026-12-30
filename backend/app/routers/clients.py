@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from app.auth import require_role
+from app import product_catalog
 from app.db import SessionLocal
 from app.models import Client, ClientContact, ClientTechnology, KevVulnerability, WatchVendor
 
@@ -253,23 +254,40 @@ def delete_watch(watch_id: int):
         db.commit()
 
 
+def _merge(rows: dict[str, int], extra) -> list[tuple[str, int]]:
+    """Une nombres sin duplicar (sin importar mayúsculas); conserva el nombre de CISA si existe."""
+    seen = {k.casefold(): k for k in rows}
+    for name in extra:
+        name = (name or "").strip()
+        if name and name.casefold() not in seen:
+            seen[name.casefold()] = name
+            rows[name] = 0
+    return sorted(rows.items(), key=lambda r: r[0].casefold())
+
+
 @router.get("/catalog/vendor-list")
 def catalog_vendor_list():
-    """Todos los fabricantes del catálogo de CISA, con cuántas vulnerabilidades explotadas tiene cada uno."""
+    """Fabricantes de CISA KEV (con su cantidad), más el portafolio de referencia y los cargados en clientes."""
     with SessionLocal() as db:
-        rows = db.execute(select(KevVulnerability.vendor_project, func.count())
-                          .group_by(KevVulnerability.vendor_project)).all()
-        return sorted(({"vendor": v, "count": n} for v, n in rows), key=lambda r: r["vendor"].casefold())
+        rows = dict(db.execute(select(KevVulnerability.vendor_project, func.count())
+                               .group_by(KevVulnerability.vendor_project)).all())
+        used = db.scalars(select(ClientTechnology.vendor).distinct()).all()
+        return [{"vendor": v, "count": n} for v, n in _merge(rows, [*product_catalog.extra_vendors(), *used])]
 
 
 @router.get("/catalog/products")
 def catalog_products(vendor: str):
-    """Productos de un fabricante tal como los nombra CISA."""
+    """Productos del fabricante: los de CISA KEV (con su cantidad), el portafolio de referencia y los cargados en clientes."""
+    v = vendor.strip().lower()
     with SessionLocal() as db:
-        rows = db.execute(select(KevVulnerability.product, func.count())
-                          .where(func.lower(KevVulnerability.vendor_project) == vendor.strip().lower())
-                          .group_by(KevVulnerability.product)).all()
-        return sorted(({"product": p, "count": n} for p, n in rows), key=lambda r: r["product"].casefold())
+        rows = dict(db.execute(select(KevVulnerability.product, func.count())
+                               .where(func.lower(KevVulnerability.vendor_project) == v)
+                               .group_by(KevVulnerability.product)).all())
+        rows.pop("Multiple Products", None)
+        used = db.scalars(select(ClientTechnology.product).distinct()
+                          .where(func.lower(ClientTechnology.vendor) == v, ClientTechnology.product.is_not(None),
+                                 ClientTechnology.product != "")).all()
+        return [{"product": p, "count": n} for p, n in _merge(rows, [*product_catalog.products_for(vendor), *used])]
 
 
 @router.get("/catalog/vendors")
