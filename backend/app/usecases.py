@@ -68,6 +68,32 @@ def ensure_for_communications(db) -> list[str]:
     return created
 
 
+def refresh_legacy_playbooks(db) -> list[str]:
+    """Casos abiertos con el playbook viejo (ejemplos solo de Fortinet): se regenera con la plantilla
+    actual, independiente de la marca, conservando los pasos ya tildados. Corre al arrancar el worker."""
+    from app.models import Communication, CveEnrichment, KevVulnerability
+    updated = []
+    for uc in db.scalars(select(UseCase).where(UseCase.status == "abierto")).all():
+        if not any((st.get("hint") or "").startswith("Ej. Fortinet") for sec in (uc.playbook or []) for st in sec["steps"]):
+            continue
+        alert = db.get(Alert, uc.alert_id)
+        kev = db.get(KevVulnerability, alert.cve_id)
+        comm = db.scalar(select(Communication).where(Communication.alert_id == alert.id))
+        fg = (comm.content or {}).get("fortiguard") if comm else None
+        done = {st["id"]: st for sec in uc.playbook for st in sec["steps"] if st.get("done")}
+        pb = build_playbook(kev, db.get(CveEnrichment, alert.cve_id), fg)
+        for sec in pb:
+            for st in sec["steps"]:
+                if st["id"] in done:
+                    st.update(done=True, done_by=done[st["id"]]["done_by"], done_at=done[st["id"]]["done_at"])
+        uc.playbook = pb
+        uc.history = list(uc.history or []) + [{"fecha": now_iso(), "evento": "playbook_actualizado", "usuario": "sistema",
+                                                "comentario": "Playbook actualizado a la versión independiente de la marca"}]
+        updated.append(uc.code)
+    db.commit()
+    return updated
+
+
 # ======================================================================= PROCESO SOC
 def _section_state(uc, sec_id):
     sec = next((x for x in (uc.playbook or []) if x["id"] == sec_id), None)

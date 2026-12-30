@@ -135,6 +135,17 @@ def product_short(vendor: str, product: str) -> str:
     return product_display(vendor, product)
 
 
+SURFACE_LABEL = {"perimetral": "Firewall, VPN y perímetro", "correo": "Correo y ofimática",
+                 "virtualizacion": "Virtualización y backup", "navegador": "Navegadores",
+                 "web": "Aplicaciones y servidores web", "so": "Sistemas operativos", "general": "Otras aplicaciones"}
+
+
+def facets(kev, enr) -> dict:
+    """Tipo de falla y categoría tecnológica legibles (para filtrar alertas y casos)."""
+    c = classify(kev, enr)
+    return {"kind": c["label"], "category": SURFACE_LABEL.get(c["surface"], "Otras aplicaciones")}
+
+
 def classify(kev, enr):
     text = f"{kev.vulnerability_name} {kev.short_description}".lower()
     name = (kev.vulnerability_name or "").lower()

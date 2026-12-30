@@ -1,4 +1,4 @@
-import { Fragment, useState } from 'react'
+import { Fragment, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { api, download } from '../api'
 import { useAuth } from '../auth'
@@ -91,10 +91,36 @@ function AttackFlow({ attack, uc }) {
   )
 }
 
+// Herramientas elegidas por el analista (las más recientes primero): cada bloque abre en la
+// primera que tenga, así se elige una vez la marca del cliente y queda para todo el runbook.
+const TOOL_KEY = 'vsat-rb-tools'
+const readTools = () => { try { return JSON.parse(localStorage.getItem(TOOL_KEY) || '[]') } catch { return [] } }
+const rememberTool = (tool) => {
+  try { localStorage.setItem(TOOL_KEY, JSON.stringify([tool, ...readTools().filter((t) => t !== tool)].slice(0, 12))) } catch { /* sin almacenamiento */ }
+  window.dispatchEvent(new Event('vsat-rb-tool'))
+}
+// Marca de la variante: «Palo Alto (Threat log)» y «Palo Alto (PAN-OS CLI)» son la misma
+const brand = (tool) => tool.split(' (')[0].trim().toLowerCase()
+const preferred = (variants) => {
+  const pref = readTools()
+  for (const t of pref) {
+    const exact = variants.findIndex((v) => v.tool === t)
+    if (exact >= 0) return exact
+    const same = variants.findIndex((v) => brand(v.tool) === brand(t))
+    if (same >= 0) return same
+  }
+  return 0
+}
+
 function CodeBlock({ b }) {
   const toast = useToast()
   const variants = b.variants || [{ tool: b.lang, lang: b.lang, code: b.code }]
-  const [i, setI] = useState(0)
+  const [i, setI] = useState(() => preferred(variants))
+  useEffect(() => {
+    const sync = () => setI(preferred(variants))
+    window.addEventListener('vsat-rb-tool', sync)
+    return () => window.removeEventListener('vsat-rb-tool', sync)
+  }, [b.title])
   const v = variants[Math.min(i, variants.length - 1)]
   const copy = () => { try { navigator.clipboard.writeText(v.code); toast(`Copiado: ${v.tool}`) } catch { toast('No se pudo copiar', 'err') } }
   return (
@@ -107,7 +133,7 @@ function CodeBlock({ b }) {
       </div>
       {variants.length > 1 && (
         <div className="rb-tools">
-          {variants.map((x, j) => <button key={x.tool} className={`rb-tool ${j === i ? 'on' : ''}`} onClick={() => setI(j)}>{x.tool}</button>)}
+          {variants.map((x, j) => <button key={x.tool} className={`rb-tool ${j === i ? 'on' : ''}`} onClick={() => { setI(j); rememberTool(x.tool) }}>{x.tool}</button>)}
         </div>
       )}
       <pre>{v.code}</pre>

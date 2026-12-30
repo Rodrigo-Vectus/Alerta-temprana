@@ -7,6 +7,7 @@ from sqlalchemy import func, select
 
 from app.auth import WRITE_ROLES, get_current_user
 from app.db import SessionLocal
+from app.comms.content import facets
 from app.models import Alert, Communication, CveEnrichment, KevVulnerability, UseCase, UseCaseClient, User
 from app.usecase_content import attack_flow, playbook as build_playbook, runbook, runbook_markdown
 from app.usecases import ensure_use_case, flow, now_iso, progress, sync_clients
@@ -61,7 +62,8 @@ def _summary(db, uc, alert, kev):
     rows = _clients(db, uc)
     return {"code": uc.code, "status": uc.status, "title": uc.title, "alert_code": alert.code, "alert_status": alert.status,
             "cve_id": alert.cve_id, "score": alert.score, "vendor": kev.vendor_project, "product": kev.product,
-            "progress": progress(uc),
+            "progress": progress(uc), "ransomware": kev.known_ransomware,
+            **facets(kev, db.get(CveEnrichment, alert.cve_id)),
             "clients": {"total": len(rows), "patched": sum(r["patch"] in ("parcheado", "no_aplica") for r in rows),
                         "exposed": sum(r["exposure"] == "expuesto" for r in rows), "ioc": sum(r["ioc"] == "con_hallazgos" for r in rows)},
             "created_at": uc.created_at, "updated_at": uc.updated_at, "closed_at": uc.closed_at}

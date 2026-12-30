@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { api } from '../api'
+import { applyFacets, FacetBar, facetsFromParams, facetsToParams } from '../components/Facets'
 import { useAuth } from '../auth'
 import { usePageHeader } from '../components/Layout'
 import { IconRefresh, IconSearch } from '../components/icons'
@@ -27,6 +28,22 @@ const EXTRA = {
   en_revision: { key: 'en_revision', label: 'En revisión', status: 'en_revision,aprobada',
     hint: () => 'Tienen comunicado en preparación o programado, todavía no enviado.' },
 }
+
+// Filtros por contenido (las opciones salen de las alertas de la pestaña)
+const BANDS = ['Crítico (80–100)', 'Alto (60–79)', 'Medio (40–59)', 'Bajo (menos de 40)']
+const band = (s) => (s >= 80 ? BANDS[0] : s >= 60 ? BANDS[1] : s >= 40 ? BANDS[2] : BANDS[3])
+const STATUS_ES = { candidata: 'Candidata', en_revision: 'En revisión', aprobada: 'Aprobada', enviada: 'Enviada', monitoreo: 'Monitoreo',
+  descartada: 'Descartada', descartada_auto: 'Sin aviso', no_enviada: 'No enviada', cerrada: 'Cerrada' }
+export const ALERT_FACETS = [
+  { key: 'vendor', label: 'Fabricante', get: (a) => a.vendor },
+  { key: 'product', label: 'Producto', get: (a) => a.product },
+  { key: 'category', label: 'Tecnología', get: (a) => a.category },
+  { key: 'kind', label: 'Tipo de falla', get: (a) => a.kind },
+  { key: 'band', label: 'Puntaje', get: (a) => band(a.score), order: BANDS },
+  { key: 'ransom', label: 'Ransomware', get: (a) => (a.ransomware === 'Known' ? 'Usada en ransomware' : 'Sin evidencia de ransomware') },
+  { key: 'client', label: 'Cliente afectado', get: (a) => (a.clients?.length ? a.clients : ['Ningún cliente con esa tecnología']) },
+  { key: 'status', label: 'Estado', get: (a) => STATUS_ES[a.status] || a.status },
+]
 
 function Detected({ a }) {
   const d = new Date(a.created_at)
@@ -63,6 +80,10 @@ export default function Alerts() {
     return api.get(`/alerts?${p}`)
   }, [filter.key, qDebounced], { interval: 60000 })
 
+  const selected = facetsFromParams(params, ALERT_FACETS)
+  const setSelected = (sel) => setParams(facetsToParams(params, ALERT_FACETS, sel))
+  const rows = applyFacets(data, ALERT_FACETS, selected)
+
   const rescore = async () => {
     setBusy(true)
     try {
@@ -78,7 +99,7 @@ export default function Alerts() {
       <div className="toolbar">
         <div className="chips">
           {FILTERS.map((f) => (
-            <button key={f.key} className={`chip ${f.key === filter.key ? 'on' : ''}`} onClick={() => setParams({ f: f.key })}>
+            <button key={f.key} className={`chip ${f.key === filter.key ? 'on' : ''}`} onClick={() => setParams(facetsToParams(new URLSearchParams({ f: f.key }), ALERT_FACETS, selected))}>
               {f.label}{counts.data && <span className="chip-n">{counts.data[f.count]}</span>}
             </button>
           ))}
@@ -93,17 +114,18 @@ export default function Alerts() {
         {canWrite && <button className="btn btn-secondary" onClick={rescore} disabled={busy} title="Recalcular con el inventario y fabricantes actuales"><IconRefresh />{busy ? 'Recalculando…' : 'Recalcular'}</button>}
       </div>
 
-      <p className="hint" style={{ margin: '-6px 0 14px' }}>{filter.hint(newDays)}</p>
+      <p className="hint" style={{ margin: '-6px 0 12px' }}>{filter.hint(newDays)}</p>
+      {data?.length > 0 && <FacetBar items={data} facets={ALERT_FACETS} selected={selected} onChange={setSelected} />}
       <div className="card" style={{ padding: '6px 22px' }}>
         {error && <div style={{ padding: 16 }}><ErrorBox error={error} /></div>}
-        {loading && !data ? <Loading /> : data?.length === 0 ? <Empty>{filter.key === 'nuevas' ? `No ingresaron alertas en los últimos ${newDays} días. El sistema sigue consultando CISA cada 15 minutos.` : 'No hay alertas en esta pestaña.'}</Empty> : data && (
+        {loading && !data ? <Loading /> : data?.length > 0 && rows.length === 0 ? <Empty>Ninguna alerta cumple los filtros elegidos.</Empty> : data?.length === 0 ? <Empty>{filter.key === 'nuevas' ? `No ingresaron alertas en los últimos ${newDays} días. El sistema sigue consultando CISA cada 15 minutos.` : 'No hay alertas en esta pestaña.'}</Empty> : data && (
           <div className="table-wrap">
             <table className="tbl">
               <thead>
                 <tr><th>Score</th><th>Alerta</th><th>Fabricante / producto</th><th>CVSS</th><th>EPSS</th><th title="Usada en campañas de ransomware">Ransom.</th><th>Clientes</th><th>Detectada</th><th>Agregada KEV</th><th>Vence CISA</th><th>Estado</th></tr>
               </thead>
               <tbody>
-                {data.map((a) => (
+                {rows.map((a) => (
                   <tr key={a.code} className="click" onClick={() => navigate(`/alertas/${a.code}`)}>
                     <td><Score value={a.score} /></td>
                     <td style={{ whiteSpace: 'nowrap' }}><div className="code">{a.code}</div><div className="sub mono">{a.cve_id}</div></td>
@@ -123,7 +145,7 @@ export default function Alerts() {
           </div>
         )}
       </div>
-      {data && <p className="hint" style={{ marginTop: 12 }}>{data.length} alerta(s) · se actualiza automáticamente cada minuto</p>}
+      {data && <p className="hint" style={{ marginTop: 12 }}>{rows.length === data.length ? `${data.length} alerta(s)` : `${rows.length} de ${data.length} alerta(s) con los filtros elegidos`} · se actualiza automáticamente cada minuto</p>}
     </>
   )
 }

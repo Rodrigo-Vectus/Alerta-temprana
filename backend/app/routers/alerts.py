@@ -6,6 +6,7 @@ from sqlalchemy import func, select
 
 from app.auth import get_current_user
 from app.db import SessionLocal
+from app.comms.content import facets
 from app.models import Alert, CollectorRun, Communication, CveEnrichment, KevVulnerability, User
 from app.scoring import rescore_all
 
@@ -44,6 +45,7 @@ def _alert(a, k, e, full=False):
          "cvss": e.cvss_score if e else None, "epss": e.epss if e else None,
          "clients": sorted({m["client"] for m in (a.matched_clients or [])}),
          "origin": (a.history or [{}])[0].get("evento"),
+         **facets(k, e),
          "created_at": a.created_at, "updated_at": a.updated_at}
     if full:
         d.update(description=k.short_description, required_action=k.required_action, notes=k.notes,

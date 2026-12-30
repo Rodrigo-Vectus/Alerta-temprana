@@ -2,7 +2,8 @@
 
 Todo se arma por plantillas a partir de: superficie afectada (perimetral, web, correo, navegador,
 virtualización, sistema operativo), familia de falla (RCE, credenciales, bypass, escalamiento…),
-vector CVSS, uso en ransomware y, si existe, la cobertura publicada por FortiGuard.
+vector CVSS, uso en ransomware y, si existe, la cobertura publicada por FortiGuard (como un ejemplo más:
+los playbooks y runbooks son independientes de la marca y traen variantes para las herramientas más comunes).
 """
 import re
 
@@ -156,15 +157,21 @@ def playbook(kev, enr, fg=None):
         _step("alcance-3", "Determinar cuáles están expuestos a internet y priorizarlos."),
     ]}]
 
-    det = [_step("det-ips", f"Confirmar que el IPS del firewall perimetral tenga firmas actualizadas para {cve} y que estén en modo bloqueo en las políticas que protegen {short}.",
-                 f"Ej. Fortinet: firma FortiGuard IPS «{x['ips'][0]}»." if x["ips"] else None),
-           _step("det-siem", f"Buscar en el SIEM, en los últimos 30 días, eventos del IPS/WAF asociados a {cve} para detectar intentos previos.")]
-    if fgd.get("endpoint"):
-        det.append(_step("det-vuln", "Listar en la consola del EDR o del escáner de vulnerabilidades los equipos detectados como vulnerables.",
-                         f"Ej. Fortinet: FortiClient EMS, firma «{fgd['endpoint'][0]['name']}»."))
+    sig = x["ips"][0] if x["ips"] else None
+    det = [_step("det-ips", f"Confirmar que el IPS/IDS del firewall perimetral tenga firmas actualizadas para {cve} y que estén en modo bloqueo en las políticas que protegen {short}.",
+                 "Según el equipo del cliente: " + "; ".join(
+                     ([f"Fortinet: firma FortiGuard IPS «{sig}»"] if sig else ["Fortinet: firma FortiGuard IPS de la CVE"])
+                     + ["Palo Alto: Threat Prevention (buscar la CVE en Threat Vault)", "Check Point: protección IPS de la CVE",
+                        "Cisco FTD: regla Snort/Talos de la CVE", "Sophos / SonicWall: firma IPS por CVE",
+                        "Suricata/Snort: reglas ET con la CVE"]) + "."),
+           _step("det-siem", f"Buscar en el SIEM, en los últimos 30 días, eventos del IPS/WAF asociados a {cve} para detectar intentos previos.",
+                 "Las consultas para cada SIEM y firewall están en el Runbook, sección 2.")]
+    det.append(_step("det-vuln", "Listar en la consola del EDR o del escáner de vulnerabilidades los equipos detectados como vulnerables.",
+                     "Ej.: Defender Vulnerability Management, Tenable/Nessus, Qualys, Rapid7, Wazuh (Vulnerability Detection), OpenVAS"
+                     + (f", FortiClient EMS (firma «{fgd['endpoint'][0]['name']}»)" if fgd.get("endpoint") else "") + "."))
     if s == "web":
         det.append(_step("det-dast", "Escanear las aplicaciones web publicadas con un escáner de vulnerabilidades web (DAST) para confirmar la exposición.",
-                         "Ej. Fortinet: FortiDAST." if fgd.get("dast") else None))
+                         "Ej.: Burp Suite, OWASP ZAP, Acunetix, Invicti, Qualys WAS" + (", FortiDAST" if fgd.get("dast") else "") + "."))
     det += [_step(f"det-hunt-{i}", fmt(t)) for i, t in enumerate(HUNT.get(s, HUNT["general"]), 1)]
     secs.append({"id": "deteccion", "title": "2. Detección y búsqueda de amenazas", "steps": det})
 
@@ -172,7 +179,11 @@ def playbook(kev, enr, fg=None):
     if fgd.get("virus"):
         names = ", ".join(v["name"] for v in sorted(fgd["virus"], key=lambda v: 0 if "ransom" in v["name"].lower() else 1)[:2])
         cont.append(_step("cont-av", "Verificar que el antivirus/EDR de servidores, correo y perímetro esté actualizado para detectar el malware usado en la campaña.",
-                          f"Ej. Fortinet: firmas {names}."))
+                          f"Malware asociado (nombres según FortiGuard): {names}. Verificar la detección equivalente en el EDR del cliente "
+                          "(Defender, CrowdStrike, SentinelOne, Sophos, Trend Micro, ESET, FortiEDR)."))
+    if s in ("web", "perimetral"):
+        cont.append(_step("cont-waf", f"Si {short} está publicado, aplicar parcheo virtual en el WAF mientras no se instala la actualización.",
+                          "Ej.: Cloudflare, AWS WAF, Azure WAF, F5, Imperva, ModSecurity (OWASP CRS), FortiWeb."))
     cont.append(_step("cont-iso", "Si se detecta compromiso, aislar el equipo desde el EDR o el control de acceso a red (NAC) y preservar evidencia antes de remediar."))
     secs.append({"id": "contencion", "title": "3. Contención", "steps": cont})
 
@@ -249,17 +260,22 @@ def _hunting(x):
     term = f'"{cve}"' + (f' OR "{sig}"' if sig else "")
     groups = []
     groups.append(_g("Intentos de explotación registrados por IPS / WAF (30 días)", [
-        ("Splunk", "spl", f'index=* sourcetype IN ("fortigate*","pan*","cisco*","*waf*") (cve="{cve}"' + (f' OR attack="{sig}"' if sig else "") + ') earliest=-30d\n| stats count min(_time) as primero max(_time) as ultimo by src_ip, dest_ip, action\n| sort - count'),
-        ("Microsoft Sentinel", "kql", f'CommonSecurityLog\n| where TimeGenerated > ago(30d)\n| where Message has "{cve}"' + (f' or Activity has "{sig}"' if sig else "") + '\n| summarize intentos=count(), primero=min(TimeGenerated), ultimo=max(TimeGenerated)\n    by SourceIP, DestinationIP, DeviceAction\n| order by intentos desc'),
-        ("Wazuh", "dql", f'data.cve:"{cve}"' + (f' or data.attack:"{sig}"' if sig else "") + '\n# Discover > índice wazuh-alerts-* > últimos 30 días\n# Columnas sugeridas: data.srcip, data.dstip, data.action, rule.description'),
+        ("Splunk", "spl", f'index=* "{cve}" earliest=-30d\n| stats count min(_time) as primero max(_time) as ultimo by src_ip, dest_ip, action, sourcetype\n| sort - count\n# Si el IPS no etiqueta la CVE, agregar el nombre de la firma de la marca: OR signature="<firma>"'),
+        ("Microsoft Sentinel", "kql", f'CommonSecurityLog\n| where TimeGenerated > ago(30d)\n| where Message has "{cve}" or AdditionalExtensions has "{cve}"\n| summarize intentos=count(), primero=min(TimeGenerated), ultimo=max(TimeGenerated)\n    by DeviceVendor, SourceIP, DestinationIP, DeviceAction\n| order by intentos desc'),
+        ("Wazuh", "dql", f'data.cve:"{cve}" or full_log:*{cve}*\n# Discover > índice wazuh-alerts-* > últimos 30 días\n# Columnas sugeridas: data.srcip, data.dstip, data.action, rule.description'),
+        ("Elastic / OpenSearch", "kql", f'vulnerability.id:"{cve}" or rule.name:*{cve}* or message:*{cve}*\n# Discover, rango 30 días'),
+        ("IBM QRadar (AQL)", "sql", f"SELECT sourceip, destinationip, QIDNAME(qid) AS evento, COUNT(*) AS intentos\nFROM events\nWHERE UTF8(payload) ILIKE '%{cve}%'\nGROUP BY sourceip, destinationip, qid\nORDER BY intentos DESC\nLAST 30 DAYS"),
+        ("Graylog", "text", f'"{cve}"\n# Search, rango 30 días; agrupar por source / src_ip'),
+        ("Palo Alto (Threat log)", "text", f"1. Buscar {cve} en Threat Vault para obtener el ID de la amenaza.\n2. Monitor > Logs > Threat:  ( threatid eq <ID> )\n   o bien  ( name-of-threatid contains '{cve}' )"),
+        ("Check Point (SmartView / Logs)", "text", f'blade:"IPS" AND "{cve}"\n# Logs & Monitor, últimos 30 días; la protección IPS suele incluir la CVE en su nombre'),
+        ("Cisco Firepower (FMC)", "text", f"Analysis > Intrusions > Events\n  Filtrar por la regla Snort/Talos asociada a {cve} (buscar la CVE en las reglas o en el aviso de Talos)\n  Rango: últimos 30 días"),
+        ("Sophos Firewall", "text", f"Log viewer > Intrusion prevention\n  Buscar: {cve}  (o el nombre de la firma)\n  Rango: últimos 30 días"),
+        ("Suricata / Snort (eve.json)", "bash", f'jq -c \'select(.event_type=="alert" and (.alert.signature|test("{cve}";"i"))) | {{ts: .timestamp, src: .src_ip, dst: .dest_ip, sig: .alert.signature, action: .alert.action}}\' /var/log/suricata/eve.json'),
         ("FortiSIEM", "text", f"Analytics > Search (últimos 30 días)\n  Condición:  Raw Event Log  CONTAIN  {cve}" + (f"\n         OR  Attack Name  =  {sig}" if sig else "") + "\n  Agrupar por: Source IP, Destination IP, Action"),
-        ("Elastic / OpenSearch", "kql", f'{" or ".join(chr(34)+t+chr(34) for t in [cve] + ([sig] if sig else []))}\n# Discover, rango 30 días. Con la integración Fortinet/Palo Alto también: vulnerability.id:"{cve}"'),
-        ("IBM QRadar (AQL)", "sql", f"SELECT sourceip, destinationip, QIDNAME(qid) AS evento, COUNT(*) AS intentos\nFROM events\nWHERE UTF8(payload) ILIKE '%{cve}%'" + (f" OR UTF8(payload) ILIKE '%{sig}%'" if sig else "") + "\nGROUP BY sourceip, destinationip, qid\nORDER BY intentos DESC\nLAST 30 DAYS"),
     ] + ([("FortiAnalyzer", "text", f"Log View > Security > Intrusion Prevention\n  Filtro: attack={sig}\n  Rango: últimos 30 días")] if sig else []) + [
         ("FortiGate (CLI)", "text", "execute log filter category 4\n" + (f"execute log filter field attack {sig}\n" if sig else f"execute log filter field ref {cve}\n") + "execute log display\n# category 4 = utm-ips. Para logs en disco: execute log filter device disk"),
-        ("Palo Alto (Threat log)", "text", f"Monitor > Logs > Threat\n  ( name-of-threatid contains '{sig or cve}' )"),
-        ("Check Point (SmartView / Logs)", "text", f'blade:"IPS" AND "{cve}"' + (f' OR "{sig}"' if sig else "")),
-    ], note="Si el IPS/WAF de la herramienta no etiqueta la CVE, buscar por el nombre de la firma del fabricante."))
+    ], note="Elegí la herramienta del cliente. Si su IPS/WAF no etiqueta la CVE, buscar por el nombre de la firma en esa marca"
+            + (f" (en Fortinet: «{sig}»)." if sig else ".")))
 
     s, fam = x["surface"], x["family"]
     parents = '("w3wp.exe","php-cgi.exe","php.exe","httpd.exe","java.exe","tomcat9.exe","node.exe")'
@@ -329,15 +345,22 @@ def _containment(x):
     s, fam, short, cve = x["surface"], x["family"], x["short"], x["cve"]
     obj = f"IOC-{cve}-01"
     out = [_g("Bloquear IPs atacantes identificadas en el hunting", [
-        ("FortiGate", "text", f'config firewall address\n    edit "{obj}"\n        set subnet <IP_ATACANTE> 255.255.255.255\n    next\nend\nconfig firewall addrgrp\n    edit "IOC-Bloqueo"\n        append member "{obj}"\n    next\nend\n# El grupo IOC-Bloqueo debe estar en una política deny de entrada y de salida, arriba de todo'),
-        ("Palo Alto (PAN-OS CLI)", "text", f"configure\nset address {obj} ip-netmask <IP_ATACANTE>/32\nset address-group IOC-Bloqueo static {obj}\ncommit\n# IOC-Bloqueo referenciado en una regla de seguridad deny ubicada arriba"),
-        ("Cisco ASA", "text", f"object network {obj}\n host <IP_ATACANTE>\naccess-list OUTSIDE_IN line 1 extended deny ip object {obj} any\naccess-list INSIDE_OUT line 1 extended deny ip any object {obj}\nwrite memory"),
+        ("Procedimiento (cualquier firewall)", "text", f'1. Crear un objeto de dirección por cada IP atacante ({obj}, {obj[:-2]}02…).\n2. Agregarlo a un grupo de bloqueo (IOC-Bloqueo).\n3. Usar el grupo en una regla de denegación de entrada y de salida ubicada arriba de todo.\n4. Registrar cada regla temporal en el caso, con fecha de revisión.'),
         ("Check Point (mgmt_cli)", "bash", f'mgmt_cli login -r true > id.txt\nmgmt_cli add host name "{obj}" ip-address "<IP_ATACANTE>" -s id.txt\nmgmt_cli set group name "IOC-Bloqueo" members.add "{obj}" -s id.txt\nmgmt_cli publish -s id.txt\nmgmt_cli logout -s id.txt\n# Luego instalar la política (SmartConsole o mgmt_cli install-policy)'),
+        ("Cisco ASA", "text", f"object network {obj}\n host <IP_ATACANTE>\naccess-list OUTSIDE_IN line 1 extended deny ip object {obj} any\naccess-list INSIDE_OUT line 1 extended deny ip any object {obj}\nwrite memory"),
+        ("Cisco FTD (FMC)", "text", f"Objects > Network > Add Network: {obj} = <IP_ATACANTE>\nPolicies > Access Control > regla Block arriba de todo con el objeto (origen y destino)\nDeploy"),
+        ("FortiGate", "text", f'config firewall address\n    edit "{obj}"\n        set subnet <IP_ATACANTE> 255.255.255.255\n    next\nend\nconfig firewall addrgrp\n    edit "IOC-Bloqueo"\n        append member "{obj}"\n    next\nend\n# El grupo IOC-Bloqueo debe estar en una política deny de entrada y de salida, arriba de todo'),
+        ("MikroTik (RouterOS)", "text", '/ip firewall address-list add list=IOC-Bloqueo address=<IP_ATACANTE> comment="' + cve + '"\n/ip firewall filter add chain=forward src-address-list=IOC-Bloqueo action=drop place-before=0\n/ip firewall filter add chain=forward dst-address-list=IOC-Bloqueo action=drop place-before=0'),
+        ("Palo Alto (PAN-OS CLI)", "text", f"configure\nset address {obj} ip-netmask <IP_ATACANTE>/32\nset address-group IOC-Bloqueo static {obj}\ncommit\n# IOC-Bloqueo referenciado en una regla de seguridad deny ubicada arriba"),
+        ("pfSense / OPNsense", "text", f"Firewall > Aliases > IOC_Bloqueo: agregar <IP_ATACANTE>\nFirewall > Rules (WAN y LAN): regla Block con el alias como origen/destino, arriba de todo\nApply changes"),
+        ("Sophos Firewall", "text", f"Hosts and services > IP host: {obj} = <IP_ATACANTE> (agregarlo al grupo IOC-Bloqueo)\nRules and policies > Firewall rules: regla Drop con el grupo, ubicada arriba"),
+        ("SonicWall (SonicOS)", "text", f"Object > Address Objects: {obj} = <IP_ATACANTE> (agregarlo al grupo IOC-Bloqueo)\nPolicy > Security Policy: regla Deny WAN→LAN y LAN→WAN con el grupo, prioridad alta"),
         ("Linux (iptables / nftables)", "bash", "iptables -I INPUT  -s <IP_ATACANTE> -j DROP\niptables -I OUTPUT -d <IP_ATACANTE> -j DROP\n# nftables:\nnft add rule inet filter input  ip saddr <IP_ATACANTE> drop\nnft add rule inet filter output ip daddr <IP_ATACANTE> drop"),
         ("Windows Firewall", "powershell", f'New-NetFirewallRule -DisplayName "IOC {cve}" -Direction Inbound -RemoteAddress <IP_ATACANTE> -Action Block\nNew-NetFirewallRule -DisplayName "IOC {cve} (salida)" -Direction Outbound -RemoteAddress <IP_ATACANTE> -Action Block'),
     ], note="Validar la sintaxis según la versión de cada equipo y documentar cada regla temporal en el caso.")]
     if s == "correo" or fam == "creds":
         out.append(_g("Bloquear SMB saliente hacia internet (filtración de hashes NTLM)", [
+            ("Procedimiento (cualquier firewall)", "text", "Crear una regla de denegación de LAN hacia internet para TCP 445 (y 139), ubicada antes de las reglas de salida a internet.\nRegistrar el tráfico bloqueado para detectar equipos que intenten autenticarse afuera."),
             ("FortiGate", "text", 'config firewall policy\n    edit 0\n        set name "Bloquear-SMB-salida"\n        set srcintf "<INTERFAZ_LAN>"\n        set dstintf "<INTERFAZ_WAN>"\n        set srcaddr "all"\n        set dstaddr "all"\n        set service "SMB"\n        set schedule "always"\n        set action deny\n        set logtraffic all\n    next\nend\n# Mover la política por encima de las de salida a internet (move <id> before <id>)'),
             ("Palo Alto (PAN-OS CLI)", "text", "configure\nset rulebase security rules Bloquear-SMB-salida from trust to untrust source any destination any application ms-ds-smb service application-default action deny\nmove rulebase security rules Bloquear-SMB-salida top\ncommit"),
             ("Windows Firewall", "powershell", 'New-NetFirewallRule -DisplayName "Bloquear SMB saliente a internet" -Direction Outbound `\n  -Protocol TCP -RemotePort 445 -RemoteAddress Internet -Action Block'),
@@ -345,17 +368,22 @@ def _containment(x):
         ]))
     if s in ("web", "perimetral"):
         out.append(_g(f"Reducir la exposición de {short}", [
-            ("Procedimiento", "text", f"1. Restringir el acceso a {short} desde internet solo a los orígenes necesarios.\n2. Publicarlo detrás de un WAF con reglas de parcheo virtual para {cve}.\n3. Deshabilitar la interfaz de administración desde internet."),
-            ("FortiGate (administración)", "text", 'config system admin\n    edit "<ADMIN>"\n        set trusthost1 <IP_RED_GESTION> <MASCARA>\n    next\nend\n# Repetir para cada administrador; quitar "https/ssh" de allowaccess en la interfaz WAN si no se usa'),
-            ("FortiWeb / WAF", "text", f"Verificar que la firma o regla para {cve} esté habilitada en la política de la aplicación,\nen modo bloqueo (Alert & Deny), y revisar los eventos de ataque de los últimos 30 días."),
+            ("Procedimiento", "text", f"1. Restringir el acceso a {short} desde internet solo a los orígenes necesarios.\n2. Publicarlo detrás de un WAF con reglas de parcheo virtual para {cve}.\n3. Deshabilitar la interfaz de administración desde internet (solo desde la red de gestión o VPN)."),
+            ("WAF (cualquier marca)", "text", f"Verificar que la regla o firma para {cve} esté habilitada en la política de la aplicación, en modo bloqueo,\ny revisar los eventos de ataque de los últimos 30 días.\n  Cloudflare: Security > WAF > Managed rules (buscar la CVE)\n  AWS WAF: grupos administrados (Known bad inputs / CVE) en la Web ACL\n  Azure WAF (Front Door / App Gateway): Default Rule Set actualizado en modo Prevention\n  F5 Advanced WAF: firmas de ataque actualizadas y política en Blocking\n  ModSecurity: OWASP CRS actualizado, SecRuleEngine On\n  FortiWeb: firma de la CVE en Alert & Deny"),
+            ("Administración: solo desde la red de gestión", "text", 'FortiGate:   config system admin > edit "<ADMIN>" > set trusthost1 <IP_GESTION> <MASCARA>\nPalo Alto:   Network > Network Profiles > Interface Mgmt > Permitted IP Addresses\nCisco ASA:   http <IP_GESTION> <MASCARA> <interfaz> / ssh <IP_GESTION> <MASCARA> <interfaz>\nSophos:      Administration > Device access: quitar WAN de los servicios de administración\nSonicWall:   Network > Interfaces > WAN: desmarcar HTTPS/SSH Management'),
             ("Nginx (bloqueo temporal por IP)", "text", "location / {\n    allow <IP_CONFIANZA>;\n    deny  all;\n}\n# nginx -t && systemctl reload nginx"),
+            ("Apache httpd (bloqueo temporal por IP)", "text", "<Location />\n    Require ip <IP_CONFIANZA>\n</Location>\n# apachectl configtest && systemctl reload httpd"),
         ]))
     out.append(_g("Aislamiento de equipos comprometidos", [
         ("Procedimiento", "text", "1. Aislar el equipo desde el EDR (o mover a VLAN de cuarentena desde el NAC/switch).\n2. NO apagarlo: preservar memoria y conexiones activas.\n3. Registrar hora, responsable y motivo del aislamiento en el caso."),
         ("Microsoft Defender", "text", "Portal Defender > Dispositivos > <equipo> > Aislar dispositivo (aislamiento completo)\nAPI: POST https://api.securitycenter.microsoft.com/api/machines/{id}/isolate  {\"IsolationType\":\"Full\"}"),
-        ("FortiEDR", "text", "Consola FortiEDR > Inventory > seleccionar el equipo > Isolate"),
         ("CrowdStrike Falcon", "text", "Host management > seleccionar el host > Network contain"),
-        ("FortiNAC / switch", "text", "Mover el puerto o el host a la VLAN de cuarentena, o aplicar la acción de aislamiento definida en FortiNAC."),
+        ("SentinelOne", "text", "Sentinels > seleccionar el equipo > Actions > Disconnect From Network"),
+        ("Sophos Central (Intercept X)", "text", "Devices > seleccionar el equipo > Isolate"),
+        ("Palo Alto Cortex XDR", "text", "Endpoints > seleccionar el equipo > Isolate Endpoint"),
+        ("Trend Vision One", "text", "Endpoint Inventory > seleccionar el equipo > Response > Isolate endpoint"),
+        ("FortiEDR", "text", "Consola FortiEDR > Inventory > seleccionar el equipo > Isolate"),
+        ("NAC / switch", "text", "Cisco ISE:       aplicar ANC (Adaptive Network Control) con la política de cuarentena\nAruba ClearPass: enviar CoA con el rol de cuarentena\nFortiNAC:        acción de aislamiento sobre el host\nSwitch:          mover el puerto a la VLAN de cuarentena (switchport access vlan <VLAN_CUARENTENA>)"),
     ]))
     return out
 
@@ -403,8 +431,22 @@ def runbook(kev, enr, fg, alert, refs=None):
                  + [{"type": "code", **g} for g in hunt]})
 
     cont = _containment(x)
+    sig = x["ips"][0] if x["ips"] else None
+    controls = [
+        ["IPS / IDS del firewall", f"Firma para {x['cve']} actualizada y en modo bloqueo en las políticas que protegen el activo.",
+         (f"Fortinet: FortiGuard «{sig}» · " if sig else "Fortinet: FortiGuard · ") + "Palo Alto: Threat Vault · Check Point: IPS Protections · Cisco: Snort/Talos · Sophos / SonicWall: IPS · Suricata/Snort: reglas ET"],
+        ["WAF", "Regla de parcheo virtual activa mientras no se actualiza (solo servicios publicados).",
+         "Cloudflare · AWS WAF · Azure WAF · F5 · Imperva · ModSecurity (OWASP CRS) · FortiWeb"],
+        ["EDR / antivirus", "Detección del exploit y del malware asociado; capacidad de aislar el equipo.",
+         "Defender · CrowdStrike · SentinelOne · Sophos · Trend Micro · ESET · FortiEDR"],
+        ["Escáner de vulnerabilidades", "Plugin o detección de la CVE actualizado; reescaneo de los activos.",
+         "Tenable / Nessus · Qualys · Rapid7 · Defender Vulnerability Management · Wazuh · OpenVAS"],
+        ["Segmentación / NAC", "Acceso al servicio limitado a quien lo necesita; cuarentena disponible.",
+         "Firewall interno · Cisco ISE · Aruba ClearPass · FortiNAC"],
+    ]
     secs.append({"id": "contencion", "title": "3. Contención", "blocks":
-                 [{"type": "text", "text": "Elegí la herramienta del cliente en cada bloque. Validar la sintaxis según la versión del equipo antes de aplicar."}]
+                 [{"type": "text", "text": "Usá el control que tenga cada cliente: el procedimiento es el mismo para cualquier marca y abajo hay variantes por herramienta. Validar la sintaxis según la versión del equipo antes de aplicar."},
+                  {"type": "table", "head": ["Control", "Qué verificar", "Dónde buscar la cobertura (ejemplos)"], "rows": controls}]
                  + [{"type": "code", **g} for g in cont]})
 
     erad = [f"Aplicar la versión corregida publicada por {x['vendor']} (ver referencias) en todos los activos afectados.",
