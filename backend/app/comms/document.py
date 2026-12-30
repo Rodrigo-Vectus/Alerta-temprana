@@ -204,11 +204,11 @@ def _fld(tag_type):
     return run
 
 
-def _toc(doc):
+def _toc(doc, sections=SECTIONS):
     """Índice como campo TOC de Word. El resultado provisorio lista las secciones; Word/LibreOffice
     lo actualiza con los números de página (Gotenberg lo hace al convertir a PDF)."""
     paras = []
-    for i, name in enumerate(SECTIONS, 1):
+    for i, name in enumerate(sections, 1):
         p = doc.add_paragraph()
         p.paragraph_format.space_after = Pt(5)
         p.paragraph_format.tab_stops.add_tab_stop(Cm(16), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS)
@@ -222,13 +222,15 @@ def _toc(doc):
     first.append(_fld("begin"))
     first.append(instr)
     first.append(_fld("separate"))
-    for i, (p, name) in enumerate(zip(paras, SECTIONS), 1):
+    for i, (p, name) in enumerate(zip(paras, sections), 1):
         _font(p.add_run(f"{i}. {name}\t"), size=11)
     paras[-1]._p.append(_fld("end"))
 
 
 # ---------------------------------------------------------------- documento
-def build_docx(c: dict) -> bytes:
+def build_docx(c: dict, variant: str = "fortinet") -> bytes:
+    from app.comms.content import audience
+    c = audience(c, variant)
     doc = Document()
 
     # Estilo base
@@ -287,7 +289,7 @@ def build_docx(c: dict) -> bytes:
 
     _para(doc, "", after=6)
     _para(doc, "Contenido", size=11.5, color=LABEL, align=WD_ALIGN_PARAGRAPH.LEFT, after=4)
-    _toc(doc)
+    _toc(doc, [c.get("prot_heading") or x if i == 6 else x for i, x in enumerate(SECTIONS)])
     doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
 
     # 1. Resumen
@@ -366,14 +368,14 @@ def build_docx(c: dict) -> bytes:
         _font(p.add_run(c["important"]))
 
     # 7. Fortinet
-    _heading(doc, 7, SECTIONS[6])
+    _heading(doc, 7, c.get("prot_heading") or SECTIONS[6])
     _para(doc, c.get("fortinet_intro", "") + ":")
     cards = [f for f in c.get("fortinet", []) if f.get("included", True)]
     tbl = doc.add_table(rows=1, cols=2)
     tbl.alignment = WD_TABLE_ALIGNMENT.CENTER
     _borders(tbl)
     _cell_margins(tbl, 110, 110, 120, 120)
-    for cell, text in zip(tbl.rows[0].cells, ("Solución Fortinet", "Control recomendado")):
+    for cell, text in zip(tbl.rows[0].cells, (c.get("prot_col") or "Solución Fortinet", "Control recomendado")):
         _shade(cell, TABLE_HEAD)
         _font(cell.paragraphs[0].add_run(text), size=10.5, bold=True, color=RGBColor(0xFF, 0xFF, 0xFF))
     for f in cards:

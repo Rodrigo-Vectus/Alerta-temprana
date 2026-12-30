@@ -72,8 +72,11 @@ export default function CommunicationEditor() {
   const { data, error, loading, setData } = useFetch(() => api.get(`/communications/${code}`), [code])
   const mail = useFetch(() => api.get('/communications/mail-status'), [])
   const uc = useFetch(() => (data?.alert_code ? api.get(`/usecases/by-alert/${data.alert_code}`) : Promise.resolve(null)), [data?.alert_code, data?.status])
+  const [variant, setVariant] = useState(null)   // null = la de la mayoría de los destinatarios
   const rcptRes = useFetch(() => api.get(`/communications/${code}/recipients`), [code, data?.status])
-  const rcpt = { data: rcptRes.data?.recipients, skipped: rcptRes.data?.skipped_clients || [] }
+  const rcpt = { data: rcptRes.data?.recipients, skipped: rcptRes.data?.skipped_clients || [], variants: rcptRes.data?.variants || {} }
+  // Versión que se está viendo: la elegida, o la que recibe la mayoría de los contactos
+  const view = variant || ((rcpt.variants.generico || 0) > (rcpt.variants.fortinet || 0) ? 'generico' : 'fortinet')
   const [confirmSend, setConfirmSend] = useState(false)
   const [, tick] = useState(0)
   const [content, setContent] = useState(null)
@@ -94,10 +97,10 @@ export default function CommunicationEditor() {
     if (!content) return undefined
     clearTimeout(previewTimer.current)
     previewTimer.current = setTimeout(() => {
-      api.text('/communications/preview', 'POST', { content }).then(setHtml).catch(() => {})
+      api.text(`/communications/preview?variant=${view}`, 'POST', { content }).then(setHtml).catch(() => {})
     }, 400)
     return () => clearTimeout(previewTimer.current)
-  }, [content])
+  }, [content, view])
 
   useEffect(() => () => pdfUrl && URL.revokeObjectURL(pdfUrl), [pdfUrl])
 
@@ -143,13 +146,13 @@ export default function CommunicationEditor() {
   const regenerate = () => run('regen', async () => { setData(await api.post(`/communications/from-alert/${data.alert_code}?regenerate=true`)); setConfirmRegen(false) }, 'Contenido regenerado desde la plantilla')
   const loadPdf = () => run('pdf', async () => {
     if (dirty) await save()
-    const { blob } = await api.blob(`/communications/${code}/document.pdf?inline=true`)
+    const { blob } = await api.blob(`/communications/${code}/document.pdf?inline=true&variant=${view}`)
     if (pdfUrl) URL.revokeObjectURL(pdfUrl)
     setPdfUrl(URL.createObjectURL(blob))
   })
   const sendTest = () => run('send', async () => {
     if (dirty) await save()
-    const r = await api.post(`/communications/${code}/send-test`, { to: sendModal.to, attach_docx: sendModal.docx })
+    const r = await api.post(`/communications/${code}/send-test`, { to: sendModal.to, attach_docx: sendModal.docx, variant: sendModal.variant })
     setSendModal(null)
     setData(await api.get(`/communications/${code}`))
     if (r.warning) toast(r.warning, 'err')
@@ -183,7 +186,7 @@ export default function CommunicationEditor() {
             </>}
             {['borrador', 'aprobado', 'cancelado', 'error'].includes(data.status) && <button className="btn btn-sm btn-success" onClick={() => setConfirmSend(true)} disabled={!!busy}>Enviar a clientes</button>}
             {data.status === 'enviado' && rcpt.data?.some((r) => !r.sent) && <button className="btn btn-sm btn-secondary" onClick={() => setConfirmSend(true)} disabled={!!busy}>Enviar a pendientes</button>}
-            <button className="btn btn-sm btn-secondary" onClick={() => setSendModal({ to: user.email, docx: false })} disabled={!!busy}><IconMail />Enviar prueba</button>
+            <button className="btn btn-sm btn-secondary" onClick={() => setSendModal({ to: user.email, docx: false, variant: view })} disabled={!!busy}><IconMail />Enviar prueba</button>
             {isAdmin && <button className="btn btn-sm btn-danger" onClick={() => setConfirmDelete(true)} disabled={!!busy} title="Solo administradores"><IconTrash />Eliminar</button>}
           </div>
         )}
@@ -208,8 +211,16 @@ export default function CommunicationEditor() {
           ))}
         </div>
         <span className="spacer" />
-        <button className="btn btn-sm btn-secondary" onClick={() => run('docx', () => download(`/communications/${code}/document.docx`))} disabled={!!busy || dirty} title={dirty ? 'Guardá los cambios primero' : ''}>Descargar DOCX</button>
-        <button className="btn btn-sm btn-secondary" onClick={() => run('dl', () => download(`/communications/${code}/document.pdf`))} disabled={!!busy || dirty} title={dirty ? 'Guardá los cambios primero' : ''}>{busy === 'dl' ? 'Generando…' : 'Descargar PDF'}</button>
+        <div className="seg" title="Cada cliente recibe la versión según su inventario: con Fortinet cargado, la sección de Fortinet; si no, la genérica">
+          <span className="seg-lbl">Versión</span>
+          {[['fortinet', 'Con Fortinet'], ['generico', 'Genérica']].map(([k, l]) => (
+            <button key={k} className={view === k ? 'on' : ''} onClick={() => { setVariant(k); setPdfUrl(null) }}>
+              {l}<span className="seg-n">{rcpt.variants[k] ?? 0}</span>
+            </button>
+          ))}
+        </div>
+        <button className="btn btn-sm btn-secondary" onClick={() => run('docx', () => download(`/communications/${code}/document.docx?variant=${view}`))} disabled={!!busy || dirty} title={dirty ? 'Guardá los cambios primero' : ''}>Descargar DOCX</button>
+        <button className="btn btn-sm btn-secondary" onClick={() => run('dl', () => download(`/communications/${code}/document.pdf?variant=${view}`))} disabled={!!busy || dirty} title={dirty ? 'Guardá los cambios primero' : ''}>{busy === 'dl' ? 'Generando…' : 'Descargar PDF'}</button>
         {canWrite && data.status !== 'enviado' && <button className="btn btn-sm btn-secondary" onClick={() => setConfirmRegen(true)} disabled={!!busy}><IconRefresh />Regenerar</button>}
       </div>
 
@@ -238,22 +249,12 @@ export default function CommunicationEditor() {
               <div className="card-title">¿Qué hacer?</div>
               <ListEditor label="Pasos" items={content.actions} onChange={set('actions')} disabled={locked} numbered addLabel="Agregar paso" />
             </div>
-            <div className="card">
-              <div className="card-title">Cómo te protege Fortinet</div>
-              <Field label="Bajada" value={content.fortinet_intro} onChange={set('fortinet_intro')} disabled={locked} />
-              <div className="stack" style={{ gap: 10, marginTop: 14 }}>
-                {content.fortinet.map((f, i) => (
-                  <div key={f.key || i} className="list-item" style={{ cursor: 'default', alignItems: 'flex-start', opacity: f.included ? 1 : 0.5 }}>
-                    <input type="checkbox" checked={f.included} disabled={locked} style={{ marginTop: 12 }}
-                      onChange={(e) => set('fortinet')(content.fortinet.map((x, j) => (j === i ? { ...x, included: e.target.checked } : x)))} />
-                    <div className="stack" style={{ gap: 6, flex: 1 }}>
-                      <input value={f.product} disabled={locked} onChange={(e) => set('fortinet')(content.fortinet.map((x, j) => (j === i ? { ...x, product: e.target.value } : x)))} style={{ fontWeight: 700 }} />
-                      <AutoTextarea minRows={2} value={f.text} disabled={locked} onChange={(e) => set('fortinet')(content.fortinet.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))} />
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <ProtectionCards title="Cómo te protege Fortinet" hint="Para los clientes con Fortinet en su inventario."
+              active={view === 'fortinet'} onShow={() => setVariant('fortinet')}
+              intro={content.fortinet_intro} onIntro={set('fortinet_intro')} cards={content.fortinet || []} onCards={set('fortinet')} disabled={locked} />
+            <ProtectionCards title="Cómo protegerte (versión genérica)" hint="Para el resto de los clientes: controles sin nombrar marcas."
+              active={view === 'generico'} onShow={() => setVariant('generico')}
+              intro={content.proteccion_intro} onIntro={set('proteccion_intro')} cards={content.proteccion || []} onCards={set('proteccion')} disabled={locked} />
             <div className="card">
               <div className="card-title">Cierre</div>
               <Field label="Importante" value={content.important} onChange={set('important')} disabled={locked} area rows={2} />
@@ -267,7 +268,7 @@ export default function CommunicationEditor() {
             <div className="card-title" style={{ padding: '16px 20px 0' }}>Vista previa del mail <span className="spacer" /><span className="mono dim" style={{ fontSize: 10 }}>en vivo</span></div>
             <div className="mail-head">
               {mail.data?.from && <div><span>De</span><b>{mail.data.from_name}</b> &lt;{mail.data.from}&gt;</div>}
-              <div><span>Para</span>contactos de cada cliente (un mail por persona)</div>
+              <div><span>Para</span>{view === 'fortinet' ? 'clientes con Fortinet en su inventario' : 'clientes sin Fortinet en su inventario'} ({rcpt.variants[view] ?? 0} contacto(s), un mail por persona)</div>
               <div><span>Asunto</span><b className="mail-subject">{content.subject || '(sin asunto)'}</b></div>
               <div><span>Adjunto</span>Informe de impacto (PDF)</div>
             </div>
@@ -342,9 +343,10 @@ export default function CommunicationEditor() {
             <div className="card-title">Destinatarios ({rcpt.data?.length ?? 0})</div>
             {rcpt.data?.length === 0 ? <div className="alert-box err">{rcpt.skipped.length ? 'Ningún cliente recibe esta alerta: los que tienen contactos están configurados como «solo su stack» y no usan esta tecnología.' : <>No hay contactos activos. Cargalos en <Link to="/clientes">Clientes</Link>.</>}</div> : (
               <div className="table-wrap">
-                <table className="tbl"><thead><tr><th>Cliente</th><th>Contacto</th><th>Estado</th></tr></thead>
+                <table className="tbl"><thead><tr><th>Cliente</th><th>Contacto</th><th>Versión</th><th>Estado</th></tr></thead>
                   <tbody>{(rcpt.data || []).map((r) => (
                     <tr key={r.email}><td className="prod">{r.client}</td><td><div>{r.name || '—'}</div><div className="sub mono">{r.email}</div></td>
+                      <td>{r.variant === 'fortinet' ? <span className="badge b-info">Con Fortinet</span> : <span className="badge b-muted">Genérica</span>}</td>
                       <td>{r.sent ? <span className="badge b-ok">Enviado</span> : <span className="badge b-muted">Pendiente</span>}</td></tr>
                   ))}</tbody>
                 </table>
@@ -373,6 +375,13 @@ export default function CommunicationEditor() {
             <button className="btn btn-primary" onClick={sendTest} disabled={busy === 'send' || !mail.data?.configured}>{busy === 'send' ? 'Enviando…' : 'Enviar'}</button></>}>
           <div className="stack" style={{ gap: 14 }}>
             <div className="fg"><label>Destinatario</label><input type="email" value={sendModal.to} onChange={(e) => setSendModal({ ...sendModal, to: e.target.value })} /></div>
+            <div className="fg"><label>Versión</label>
+              <div className="row" style={{ gap: 8 }}>
+                {[['fortinet', 'Con Fortinet'], ['generico', 'Genérica (sin marcas)']].map(([k, l]) => (
+                  <button key={k} type="button" className={`chip ${sendModal.variant === k ? 'on' : ''}`} onClick={() => setSendModal({ ...sendModal, variant: k })}>{l}</button>
+                ))}
+              </div>
+            </div>
             <label className="check"><input type="checkbox" checked={sendModal.docx} onChange={(e) => setSendModal({ ...sendModal, docx: e.target.checked })} />Adjuntar también el DOCX editable</label>
             {mail.data && !mail.data.configured && <div className="alert-box err">El correo no está configurado en el servidor.</div>}
             {busy === 'send' && <div className="alert-box info">Armando el informe PDF y enviando por correo… suele tardar entre 10 y 20 segundos. <b>{elapsed} s</b></div>}
@@ -431,5 +440,30 @@ export default function CommunicationEditor() {
           actions={<><button className="btn btn-secondary" onClick={() => setConfirmRegen(false)}>Cancelar</button><button className="btn btn-danger" onClick={regenerate} disabled={!!busy}>Regenerar</button></>} />
       )}
     </>
+  )
+}
+
+
+// Sección de protección del newsletter e informe: Fortinet o genérica (misma edición)
+function ProtectionCards({ title, hint, active, onShow, intro, onIntro, cards, onCards, disabled }) {
+  return (
+    <div className={`card ${active ? 'card-active' : ''}`}>
+      <div className="card-title">{title}<span className="spacer" />
+        {active ? <span className="badge b-info">en la vista previa</span> : <button className="link-btn" onClick={onShow}>Ver en la vista previa</button>}</div>
+      <p className="hint" style={{ marginTop: -6 }}>{hint}</p>
+      <Field label="Bajada" value={intro} onChange={onIntro} disabled={disabled} />
+      <div className="stack" style={{ gap: 10, marginTop: 14 }}>
+        {cards.map((f, i) => (
+          <div key={f.key || i} className="list-item" style={{ cursor: 'default', alignItems: 'flex-start', opacity: f.included ? 1 : 0.5 }}>
+            <input type="checkbox" checked={f.included} disabled={disabled} style={{ marginTop: 12 }}
+              onChange={(e) => onCards(cards.map((x, j) => (j === i ? { ...x, included: e.target.checked } : x)))} />
+            <div className="stack" style={{ gap: 6, flex: 1 }}>
+              <input value={f.product} disabled={disabled} onChange={(e) => onCards(cards.map((x, j) => (j === i ? { ...x, product: e.target.value } : x)))} style={{ fontWeight: 700 }} />
+              <AutoTextarea minRows={2} value={f.text} disabled={disabled} onChange={(e) => onCards(cards.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)))} />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
   )
 }

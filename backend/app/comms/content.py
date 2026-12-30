@@ -94,6 +94,11 @@ HARDENING_SURFACE = {
     "general": [],
 }
 
+NEXT_STEPS_GENERIC = ("Vectus SA queda a disposición para apoyar en la evaluación de la exposición específica de su entorno, "
+                      "la verificación de versiones afectadas, la activación de controles compensatorios en sus herramientas de seguridad "
+                      "y la revisión de registros en busca de indicadores de compromiso. Recomendamos realizar una breve reunión "
+                      "de seguimiento una vez aplicadas las actualizaciones, para validar el estado de la seguridad y las lecciones aprendidas.")
+
 NEXT_STEPS = ("Vectus SA queda a disposición para apoyar en la evaluación de la exposición específica de su entorno, "
               "la verificación de versiones afectadas, la activación de controles compensatorios con la suite Fortinet "
               "y la revisión de registros en busca de indicadores de compromiso. Recomendamos realizar una breve reunión "
@@ -380,6 +385,86 @@ def fortinet_cards(c, kev=None, cve="", short="", fg=None):
     return cards
 
 
+def protection_cards(c, kev=None, cve="", short=""):
+    """Sección «Cómo protegerte» sin marcas, para clientes que no usan Fortinet.
+    Mismo formato que las tarjetas de Fortinet: controles por tipo, adaptados a la vulnerabilidad."""
+    s, fam, vec = c["surface"], c["family"], c["vector"]
+    remote = "AV:N" in vec or not vec
+    click = "UI:R" in vec or s in CLIENT_SURFACES
+    ransom = bool(kev and (kev.known_ransomware or "").lower() == "known")
+    cve = cve or (kev.cve_id if kev else "esta vulnerabilidad")
+    short = short or "el sistema afectado"
+    cards = []
+
+    def add(key, icon, title, text, inc=True):
+        cards.append({"key": key, "icon": icon, "product": title, "text": text, "included": inc})
+
+    if s == "perimetral":
+        add("fw", "shield", "Firewall e IPS",
+            f"Permitir la administración y la VPN de {short} solo desde orígenes de confianza y mantener activo el sistema de "
+            f"prevención de intrusiones (IPS) con firmas actualizadas para bloquear los intentos de explotación de {cve}.")
+    elif s in CLIENT_SURFACES and fam == "creds":
+        add("fw", "shield", "Firewall",
+            "Bloquear el tráfico SMB/NTLM saliente hacia internet (TCP 445) para impedir que los hashes de credenciales lleguen "
+            "al servidor del atacante, y filtrar por web y DNS los destinos maliciosos.")
+    elif s in CLIENT_SURFACES:
+        add("fw", "shield", "Firewall con filtrado web y DNS",
+            "Filtrar la navegación y las consultas DNS hacia sitios maliciosos e inspeccionar el tráfico cifrado para cortar la descarga "
+            f"del contenido malicioso y la comunicación con los servidores del atacante usados al explotar {cve}.")
+    else:
+        add("fw", "shield", "Firewall e IPS",
+            f"Mantener el sistema de prevención de intrusiones (IPS) con firmas actualizadas y en modo bloqueo en las políticas que "
+            f"protegen {short}, y limitar el acceso al servicio solo a quien lo necesita.", remote)
+    if s == "web" or (s == "perimetral" and fam in ("web", "rce", "auth")):
+        add("waf", "globe", "Firewall de aplicaciones web (WAF)",
+            f"Publicar {short} detrás de un WAF con reglas actualizadas para aplicar un «parcheo virtual» que bloquee la explotación "
+            f"de {cve} mientras se instala la actualización.")
+    if s == "correo" or click:
+        add("mail", "mail", "Seguridad del correo",
+            "Analizar adjuntos y enlaces en un entorno aislado (sandbox) antes de entregarlos, y reforzar la concientización de los "
+            "usuarios para que reporten mensajes sospechosos.")
+    add("edr", "monitor", "Protección de equipos (EDR / antivirus)",
+        "Mantener el EDR o antivirus actualizado en servidores y estaciones para detectar la actividad posterior a la explotación "
+        "y poder aislar un equipo comprometido sin apagarlo.", s != "perimetral" or fam in ("rce", "mem"))
+    add("vuln", "search", "Gestión de vulnerabilidades",
+        f"Identificar con un escáner de vulnerabilidades todos los activos con {short}, priorizar los expuestos a internet "
+        "y volver a escanear después de actualizar para confirmar que ya no son vulnerables.")
+    add("seg", "network", "Segmentación y control de accesos",
+        "Restringir el acceso a los servicios administrativos a la red de gestión, exigir doble factor de autenticación (MFA) "
+        "en cuentas privilegiadas y separar los sistemas críticos en segmentos de red propios.",
+        fam in ("auth", "creds", "priv") or s in ("perimetral", "virtualizacion"))
+    if ransom:
+        add("bkp", "check", "Copias de seguridad",
+            "Verificar que existan copias de seguridad recientes, aisladas de la red e inmutables, y probar su restauración: "
+            "esta vulnerabilidad ya fue usada en campañas de ransomware.")
+    return cards
+
+
+def ensure_protection(content: dict, kev, enr) -> dict:
+    """Comunicados generados antes de la versión por cliente: agrega la sección genérica."""
+    if content is not None and "proteccion" not in content and kev is not None:
+        c = classify(kev, enr)
+        content = {**content, "proteccion": protection_cards(c, kev, kev.cve_id, product_short(kev.vendor_project, kev.product)),
+                   "proteccion_intro": f"Controles recomendados para mitigar {kev.cve_id} mientras se aplica la actualización"}
+    return content
+
+
+# Versión del comunicado según el cliente: con la sección de Fortinet o con la genérica
+VARIANTS = ("fortinet", "generico")
+VARIANT_LABEL = {"fortinet": "con Fortinet", "generico": "genérica"}
+
+
+def audience(content: dict, variant: str = "fortinet") -> dict:
+    """Devuelve el contenido tal como lo ve un tipo de cliente. Las plantillas leen siempre
+    fortinet / fortinet_intro y los títulos prot_*; acá se reemplazan por la sección genérica."""
+    if variant != "generico":
+        return {**content, "prot_title": "CÓMO TE PROTEGE FORTINET", "prot_heading": "Cómo te Protege Fortinet",
+                "prot_col": "Solución Fortinet"}
+    return {**content, "fortinet": content.get("proteccion") or [], "fortinet_intro": content.get("proteccion_intro", ""),
+            "prot_title": "CÓMO PROTEGERTE", "prot_heading": "Cómo Protegerse", "prot_col": "Control",
+            "next_steps": NEXT_STEPS_GENERIC if content.get("next_steps") == NEXT_STEPS else content.get("next_steps")}
+
+
 def compact_fortiguard(fg):
     if not fg:
         return None
@@ -465,6 +550,9 @@ def build_content(kev, enr, alert, fg: dict | None = None) -> dict:
                            if fg and fg.get("outbreak")
                            else f"Controles de la suite Fortinet para mitigar {kev.cve_id} mientras se aplica la actualización"),
         "fortinet": fortinet_cards(c, kev, kev.cve_id, short, fg),
+        # Sección sin marcas para clientes que no tienen Fortinet en su inventario
+        "proteccion_intro": f"Controles recomendados para mitigar {kev.cve_id} mientras se aplica la actualización",
+        "proteccion": protection_cards(c, kev, kev.cve_id, short),
         "important": f"Las protecciones de red reducen el riesgo, pero no reemplazan la actualización de {short}.",
         "references": refs,
         # --- Informe (adjunto) ---

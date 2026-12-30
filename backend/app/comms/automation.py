@@ -14,10 +14,10 @@ import time
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.comms import mailer
-from app.comms.content import build_content
+from app.comms.content import VARIANT_LABEL, build_content, ensure_protection
 from app.comms.fortiguard import lookup as fortiguard_lookup
 from app.comms.document import build_docx
 from app.comms.pdf import PdfError, docx_to_pdf
@@ -64,6 +64,9 @@ def recipients(db, kev=None, with_skipped=False):
                            .where(ClientTechnology.client_id.in_(stack_ids))).all()
         matched = {m["client_id"] for m in match_clients(kev, techs)}
     excluded = stack_ids - matched if kev is not None else set()
+    # Versión del comunicado: los clientes con Fortinet en su inventario reciben la sección de Fortinet
+    fortinet_ids = set(db.scalars(select(ClientTechnology.client_id)
+                                  .where(func.lower(ClientTechnology.vendor).like("fortinet%"))).all())
 
     rows = db.execute(select(ClientContact.email, ClientContact.name, Client.name, Client.id)
                       .join(Client, Client.id == ClientContact.client_id)
@@ -75,7 +78,8 @@ def recipients(db, kev=None, with_skipped=False):
             continue
         seen.add(email)
         out.append({"email": email, "name": name, "client": client,
-                    "motivo": "stack" if cid in matched else "todas"})
+                    "motivo": "stack" if cid in matched else "todas",
+                    "variant": "fortinet" if cid in fortinet_ids else "generico"})
     if with_skipped:
         skipped = sorted(c.name for c in clients if c.id in excluded)
         return out, skipped
@@ -87,8 +91,8 @@ def filename(comm, ext):
     return f"Vectus - Alerta {cve} - {comm.code}.{ext}"
 
 
-def build_attachments(comm, attach_docx=False):
-    docx = build_docx(comm.content)
+def build_attachments(comm, attach_docx=False, variant="fortinet"):
+    docx = build_docx(comm.content, variant)
     atts, warning = [], None
     try:
         atts.append((filename(comm, "pdf"), docx_to_pdf(docx, filename(comm, "docx")), "application/pdf"))
@@ -159,7 +163,13 @@ def notify_soc(db, comm, cfg):
     if not soc or not mailer.is_configured():
         return
     alert = db.get(Alert, comm.alert_id)
-    rcpts = recipients(db, db.get(KevVulnerability, alert.cve_id) if alert else None)
+    kev = db.get(KevVulnerability, alert.cve_id) if alert else None
+    comm.content = ensure_protection(comm.content, kev, db.get(CveEnrichment, alert.cve_id) if alert else None)
+    rcpts = recipients(db, kev)
+    n_fg = sum(r["variant"] == "fortinet" for r in rcpts)
+    n_gen = len(rcpts) - n_fg
+    # El SOC recibe la versión que va a recibir la mayoría de los contactos
+    variant = "generico" if n_gen > n_fg else "fortinet"
     if comm.status == "programado" and comm.scheduled_at:
         when = local_hhmm(comm.scheduled_at)
         text = (f"Este comunicado se enviará automáticamente a las {when} a {len(rcpts)} contacto(s) "
@@ -169,12 +179,17 @@ def notify_soc(db, comm, cfg):
         text = ("El envío automático está desactivado: este comunicado NO se envía solo. "
                 f"Si corresponde avisar a los clientes ({len(rcpts)} contacto(s)), revisalo y tocá «Enviar a clientes» en la consola.")
         prefix = "[SAT · borrador, no se envía solo] "
+    if n_fg and n_gen:
+        text += (f" Versiones: {n_fg} contacto(s) reciben la sección «Cómo te protege Fortinet» y {n_gen} la genérica "
+                 f"«Cómo protegerte»; este aviso muestra la versión {VARIANT_LABEL[variant]}. Las dos se pueden ver en la consola.")
+    elif rcpts:
+        text += f" Todos reciben la versión {VARIANT_LABEL[variant]}."
     notice = {"text": text, "url": f"{cfg['public_url']}/comunicados/{comm.code}"}
-    atts, _ = build_attachments(comm, cfg.get("attach_docx", False))
+    atts, _ = build_attachments(comm, cfg.get("attach_docx", False), variant)
     entry = {"fecha": now_utc().isoformat(timespec="seconds"), "tipo": "aviso_soc", "to": soc,
              "usuario": "sistema", "adjuntos": [a[0] for a in atts]}
     try:
-        mailer.send(comm.content, soc, atts, subject_prefix=prefix, notice=notice)
+        mailer.send(comm.content, soc, atts, subject_prefix=prefix, notice=notice, variant=variant)
         entry["ok"] = True
     except Exception as exc:
         entry.update(ok=False, error=str(exc)[:500])
@@ -221,15 +236,19 @@ def _dispatch(db, comm):
         if created:
             db.commit()
             log.info("%s: caso de uso %s creado al enviar", comm.code, uc.code)
-    atts, warning = build_attachments(comm, cfg.get("attach_docx", False))
-    if warning:
-        log.warning("%s: %s", comm.code, warning)
+    comm.content = ensure_protection(comm.content, kev, db.get(CveEnrichment, alert.cve_id) if alert else None)
+    by_variant = {}
+    for v in sorted({r["variant"] for r in pending}):
+        by_variant[v], warning = build_attachments(comm, cfg.get("attach_docx", False), v)
+        if warning:
+            log.warning("%s: %s", comm.code, warning)
     ok = len(already)
     for r in pending:
+        atts = by_variant[r["variant"]]
         entry = {"fecha": now_utc().isoformat(timespec="seconds"), "tipo": "clientes", "to": [r["email"]],
-                 "cliente": r["client"], "usuario": "sistema", "adjuntos": [a[0] for a in atts]}
+                 "cliente": r["client"], "usuario": "sistema", "version": r["variant"], "adjuntos": [a[0] for a in atts]}
         try:
-            mailer.send(comm.content, [r["email"]], atts)
+            mailer.send(comm.content, [r["email"]], atts, variant=r["variant"])
             entry["ok"] = True
             ok += 1
         except Exception as exc:

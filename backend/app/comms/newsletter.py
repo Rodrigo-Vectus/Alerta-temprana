@@ -68,9 +68,9 @@ TEMPLATE = """<!DOCTYPE html>
     </table>
   </td></tr>
 
-  <!-- Fortinet -->
+  <!-- Protección (Fortinet o genérica según el cliente) -->
   <tr><td style="padding:28px 0 0;">
-    <div style="border-left:4px solid {{ BLUE }};padding-left:10px;font-size:21px;font-weight:800;color:{{ NAVY }};">CÓMO TE PROTEGE FORTINET</div>
+    <div style="border-left:4px solid {{ BLUE }};padding-left:10px;font-size:21px;font-weight:800;color:{{ NAVY }};">{{ c.prot_title or "CÓMO TE PROTEGE FORTINET" }}</div>
     <div style="font-size:13px;color:{{ MUTED }};padding:6px 0 12px 2px;">{{ c.fortinet_intro }}</div>
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
     {% for row in cards|batch(2) %}
@@ -147,7 +147,9 @@ def _data_uri(name):
     return "data:image/png;base64," + base64.b64encode((ASSETS / name).read_bytes()).decode()
 
 
-def render_newsletter(content: dict, mode: str = "data", notice: dict | None = None) -> str:
+def render_newsletter(content: dict, mode: str = "data", notice: dict | None = None, variant: str = "fortinet") -> str:
+    from app.comms.content import audience
+    content = audience(content, variant)
     """mode='data' incrusta las imágenes (vista previa); mode='cid' las referencia como adjuntos inline (mail)."""
     img = {n: (f"cid:{n}" if mode == "cid" else _data_uri(n)) for n in IMAGES}
     cards = [f for f in content.get("fortinet", []) if f.get("included", True)]

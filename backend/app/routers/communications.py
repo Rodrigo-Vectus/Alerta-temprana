@@ -12,6 +12,7 @@ from app.comms.automation import recipients
 from app.comms.content import build_content
 from app.comms.fortiguard import lookup as fortiguard_lookup
 from app.comms.document import build_docx
+from app.comms.content import VARIANTS, ensure_protection
 from app.comms.newsletter import render_newsletter
 from app.comms.pdf import PdfError, docx_to_pdf
 from app.db import SessionLocal
@@ -32,6 +33,13 @@ class ContentIn(BaseModel):
 class SendTestIn(BaseModel):
     to: str | None = None
     attach_docx: bool = False
+    variant: str = "fortinet"
+
+
+def _variant(v: str | None) -> str:
+    if v not in (None, *VARIANTS):
+        raise HTTPException(400, "Versión inválida: usá «fortinet» o «generico»")
+    return v or "fortinet"
 
 
 def _now():
@@ -88,6 +96,10 @@ def _load(db, code: str):
                      .where(Communication.code == code.upper())).first()
     if not row:
         raise HTTPException(404, "Comunicado no encontrado")
+    comm, alert, kev = row
+    if comm.content is not None and "proteccion" not in comm.content:
+        comm.content = ensure_protection(comm.content, kev, db.get(CveEnrichment, alert.cve_id))
+        db.commit()
     return row
 
 
@@ -179,7 +191,8 @@ def comm_recipients(code: str):
         rc, skipped = recipients(db, kev, with_skipped=True)
         sent_ok = {to for s in (comm.sends or []) if s.get("tipo") == "clientes" and s.get("ok") for to in s["to"]}
         return {"recipients": [{**r, "sent": r["email"] in sent_ok} for r in rc],
-                "skipped_clients": skipped}
+                "skipped_clients": skipped,
+                "variants": {v: sum(r["variant"] == v for r in rc) for v in VARIANTS}}
 
 
 @router.post("/{code}/send-now")
@@ -240,36 +253,36 @@ def delete_communication(code: str, user: User = Depends(require_role("admin")))
 
 # ------------------------------------------------------------------ salidas
 @router.post("/preview", response_class=HTMLResponse)
-def preview(body: ContentIn):
+def preview(body: ContentIn, variant: str = "fortinet"):
     """Vista previa en vivo del newsletter con el contenido que se está editando (no guarda nada)."""
     try:
-        return HTMLResponse(render_newsletter(body.content, mode="data"))
+        return HTMLResponse(render_newsletter(body.content, mode="data", variant=_variant(variant)))
     except Exception as exc:
         raise HTTPException(400, f"No se pudo generar la vista previa: {exc}")
 
 
 @router.get("/{code}/newsletter", response_class=HTMLResponse)
-def newsletter(code: str):
+def newsletter(code: str, variant: str = "fortinet"):
     with SessionLocal() as db:
         comm, _, _ = _load(db, code)
-        return HTMLResponse(render_newsletter(comm.content, mode="data"))
+        return HTMLResponse(render_newsletter(comm.content, mode="data", variant=_variant(variant)))
 
 
 @router.get("/{code}/document.docx")
-def document_docx(code: str):
+def document_docx(code: str, variant: str = "fortinet"):
     with SessionLocal() as db:
         comm, _, _ = _load(db, code)
-        data = build_docx(comm.content)
+        data = build_docx(comm.content, _variant(variant))
         return Response(data, media_type=DOCX_MIME,
                         headers={"Content-Disposition": f'attachment; filename="{_filename(comm, "docx")}"'})
 
 
 @router.get("/{code}/document.pdf")
-def document_pdf(code: str, inline: bool = False):
+def document_pdf(code: str, inline: bool = False, variant: str = "fortinet"):
     with SessionLocal() as db:
         comm, _, _ = _load(db, code)
         try:
-            pdf = docx_to_pdf(build_docx(comm.content), _filename(comm, "docx"))
+            pdf = docx_to_pdf(build_docx(comm.content, _variant(variant)), _filename(comm, "docx"))
         except PdfError as exc:
             raise HTTPException(502, str(exc))
         disp = "inline" if inline else "attachment"
@@ -286,7 +299,8 @@ def send_test(code: str, body: SendTestIn, user: User = Depends(get_current_user
         raise HTTPException(400, "Email de destino inválido")
     with SessionLocal() as db:
         comm, alert, kev = _load(db, code)
-        docx = build_docx(comm.content)
+        variant = _variant(body.variant)
+        docx = build_docx(comm.content, variant)
         attachments, warning = [], None
         try:
             attachments.append((_filename(comm, "pdf"), docx_to_pdf(docx, _filename(comm, "docx")), "application/pdf"))
@@ -295,10 +309,10 @@ def send_test(code: str, body: SendTestIn, user: User = Depends(get_current_user
             body.attach_docx = True
         if body.attach_docx:
             attachments.append((_filename(comm, "docx"), docx, DOCX_MIME))
-        entry = {"fecha": _now().isoformat(timespec="seconds"), "tipo": "prueba", "to": [to],
+        entry = {"fecha": _now().isoformat(timespec="seconds"), "tipo": "prueba", "to": [to], "version": variant,
                  "usuario": user.email, "adjuntos": [a[0] for a in attachments]}
         try:
-            mailer.send(comm.content, [to], attachments, subject_prefix="[PRUEBA] ")
+            mailer.send(comm.content, [to], attachments, subject_prefix="[PRUEBA] ", variant=variant)
             entry["ok"] = True
         except Exception as exc:
             entry.update(ok=False, error=str(exc)[:500])
