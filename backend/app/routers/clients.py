@@ -136,7 +136,16 @@ def add_technologies(client_id: int, body: list[TechIn]):
         c = db.get(Client, client_id)
         if not c:
             raise HTTPException(404, "Cliente no encontrado")
+        have = {((t.vendor or "").strip().lower(), (t.product or "").strip().lower())
+                for t in db.scalars(select(ClientTechnology).where(ClientTechnology.client_id == client_id))}
         for t in body:
+            key = (t.vendor.strip().lower(), (t.product or "").strip().lower())
+            label = f"{t.vendor} {t.product}".strip() if t.product else f"{t.vendor} (todo el fabricante)"
+            if key in have:
+                raise HTTPException(409, f"{label} ya está en el inventario")
+            if (key[0], "") in have:
+                raise HTTPException(409, f"{t.vendor} ya está cargado completo (todo el fabricante): no hace falta agregar productos sueltos")
+            have.add(key)
             db.add(ClientTechnology(client_id=client_id, **t.model_dump()))
         db.commit()
         return _client(db, c)
@@ -249,8 +258,8 @@ def catalog_vendor_list():
     """Todos los fabricantes del catálogo de CISA, con cuántas vulnerabilidades explotadas tiene cada uno."""
     with SessionLocal() as db:
         rows = db.execute(select(KevVulnerability.vendor_project, func.count())
-                          .group_by(KevVulnerability.vendor_project).order_by(func.count().desc())).all()
-        return [{"vendor": v, "count": n} for v, n in rows]
+                          .group_by(KevVulnerability.vendor_project)).all()
+        return sorted(({"vendor": v, "count": n} for v, n in rows), key=lambda r: r["vendor"].casefold())
 
 
 @router.get("/catalog/products")
@@ -259,8 +268,8 @@ def catalog_products(vendor: str):
     with SessionLocal() as db:
         rows = db.execute(select(KevVulnerability.product, func.count())
                           .where(func.lower(KevVulnerability.vendor_project) == vendor.strip().lower())
-                          .group_by(KevVulnerability.product).order_by(func.count().desc())).all()
-        return [{"product": p, "count": n} for p, n in rows]
+                          .group_by(KevVulnerability.product)).all()
+        return sorted(({"product": p, "count": n} for p, n in rows), key=lambda r: r["product"].casefold())
 
 
 @router.get("/catalog/vendors")
