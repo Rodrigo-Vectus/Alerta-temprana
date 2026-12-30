@@ -3,11 +3,11 @@ import { api } from '../api'
 import { useAuth } from '../auth'
 import { usePageHeader } from '../components/Layout'
 import { IconPlus, IconRefresh, IconTrash } from '../components/icons'
-import { Combo, Empty, ErrorBox, Loading, Modal, useFetch, useToast } from '../components/ui'
+import { Combo, Empty, MultiCombo, ErrorBox, Loading, Modal, useFetch, useToast } from '../components/ui'
 import { COUNTRIES, SECTORS } from '../catalogs'
 
 const EMPTY_CLIENT = { name: '', country: '', sector: '', contact_email: '', alert_scope: 'todas' }
-const EMPTY_TECH = { vendor: '', product: '', version: '', internet_exposed: false }
+const EMPTY_TECH = { vendor: '', products: [], version: '', internet_exposed: false }
 const EMPTY_CONTACT = { name: '', email: '', position: '' }
 
 export default function Clients() {
@@ -53,13 +53,15 @@ export default function Clients() {
     })
   const vendorWhole = whole.has(lc(tech.vendor))
   const productOptions = [
-    { value: '', label: 'Todos los productos del fabricante', disabled: vendorWhole, hint: vendorWhole ? 'ya cargado' : undefined, disabledTitle: 'Ya está cargado' },
+    { value: '*', label: 'Todos los productos del fabricante', exclusive: true, disabled: vendorWhole, hint: vendorWhole ? 'ya cargado' : undefined, disabledTitle: 'Ya está cargado' },
     ...[...products].sort((a, b) => a.product.localeCompare(b.product, 'es', { sensitivity: 'base' })).map((p) => {
       const off = vendorWhole || loaded.has(`${lc(tech.vendor)}|${lc(p.product)}`)
       return { value: p.product, hint: off ? 'ya cargado' : p.count ? `${p.count} en KEV` : 'sin alertas aún', disabled: off,
         disabledTitle: vendorWhole ? 'El fabricante ya está cargado completo' : 'Ya está en el inventario' }
     })]
-  const dupTech = tech.vendor.trim() && (vendorWhole || loaded.has(`${lc(tech.vendor)}|${lc(tech.product)}`))
+  // Sin productos elegidos = todo el fabricante
+  const picked = tech.products.filter((p) => p !== '*')
+  const dupTech = tech.vendor.trim() && (vendorWhole || (picked.length > 0 && picked.every((p) => loaded.has(`${lc(tech.vendor)}|${lc(p)}`))))
   const quick = (frequent.data || []).filter((f) => !/multiple products/i.test(f.product)).slice(0, 16)
   const hasTech = (v, p) => whole.has(lc(v)) || loaded.has(`${lc(v)}|${lc(p)}`)
   const addQuick = (f) => run(() => api.post(`/clients/${sel.id}/technologies`, [{ vendor: f.vendor, product: f.product, version: null, internet_exposed: false }]), `${f.vendor} ${f.product} agregado`).then((ok) => ok && setDirty(true))
@@ -79,7 +81,10 @@ export default function Clients() {
   }
   const addTech = async (e) => {
     e.preventDefault()
-    const ok = await run(() => api.post(`/clients/${sel.id}/technologies`, [{ ...tech, version: tech.version || null }]), 'Tecnología agregada')
+    const fresh = picked.filter((p) => !loaded.has(`${lc(tech.vendor)}|${lc(p)}`))
+    const body = (fresh.length ? fresh : ['']).map((p) => ({ vendor: tech.vendor, product: p, version: tech.version || null, internet_exposed: tech.internet_exposed }))
+    const ok = await run(() => api.post(`/clients/${sel.id}/technologies`, body),
+      body.length > 1 ? `${body.length} productos de ${tech.vendor} agregados` : 'Tecnología agregada')
     if (ok) { setTech(EMPTY_TECH); setDirty(true) }
   }
   const addContact = async (e) => {
@@ -244,14 +249,14 @@ export default function Clients() {
                 </>}
                 <div className="form-grid">
                   <div className="fg"><label>Fabricante <span className="req">*</span></label>
-                    <Combo value={tech.vendor} onChange={(v) => setTech({ ...tech, vendor: v, product: '' })} options={vendorOptions}
+                    <Combo value={tech.vendor} onChange={(v) => setTech({ ...tech, vendor: v, products: [] })} options={vendorOptions}
                       searchInList maxItems={Infinity} searchPlaceholder={`Buscar entre ${vendorOptions.length} fabricantes…`}
                       placeholder="Elegí el fabricante" emptyLabel="No está en el catálogo de CISA" /></div>
-                  <div className="fg"><label>Producto o framework</label>
-                    <Combo value={tech.product} onChange={(v) => setTech({ ...tech, product: v })} options={tech.vendor ? productOptions : []}
-                      searchInList={productOptions.length > 8} maxItems={Infinity} searchPlaceholder={`Buscar entre ${productOptions.length - 1} productos…`}
-                      placeholder={tech.vendor ? 'Todos los productos del fabricante' : 'Primero elegí el fabricante'}
-                      emptyLabel={tech.vendor ? 'Sin productos de este fabricante en KEV: podés escribir uno' : 'Primero elegí el fabricante'} /></div>
+                  <div className="fg"><label>Productos o frameworks {picked.length > 0 && <span className="dim">· {picked.length}</span>}</label>
+                    <MultiCombo values={tech.products} onChange={(v) => setTech({ ...tech, products: v })} options={tech.vendor ? productOptions : []}
+                      disabled={!tech.vendor} searchPlaceholder={`Buscar entre ${productOptions.length - 1} productos…`}
+                      placeholder={tech.vendor ? 'Todos los productos (o elegí uno o varios)' : 'Primero elegí el fabricante'}
+                      emptyLabel="Sin coincidencias: escribilo y elegí «Agregar»" /></div>
                   <div className="fg"><label>Versión</label><input value={tech.version} onChange={(e) => setTech({ ...tech, version: e.target.value })} placeholder="Opcional" /></div>
                   <div className="fg" style={{ justifyContent: 'flex-end' }}>
                     <label className="check"><input type="checkbox" checked={tech.internet_exposed} onChange={(e) => setTech({ ...tech, internet_exposed: e.target.checked })} />Expuesta a internet</label>
@@ -261,7 +266,7 @@ export default function Clients() {
                   <p className="hint">Las opciones combinan el catálogo de CISA KEV («N en KEV») con el portafolio completo de los principales fabricantes («sin alertas aún»). Si algo no está, buscalo y elegí «Usar…».</p>
                   <span className="spacer" />
                   {dupTech && <span className="hint" style={{ color: 'var(--warn, #d97706)' }}>{vendorWhole ? `${tech.vendor} ya está cargado completo` : 'Ya está en el inventario'}</span>}
-                  <button className="btn btn-primary" disabled={!tech.vendor.trim() || dupTech}><IconPlus />Agregar</button>
+                  <button className="btn btn-primary" disabled={!tech.vendor.trim() || dupTech}><IconPlus />{picked.length > 1 ? `Agregar ${picked.length}` : 'Agregar'}</button>
                 </div>
               </form>
             )}

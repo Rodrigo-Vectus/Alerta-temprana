@@ -259,3 +259,104 @@ export function Combo({ value, onChange, options, placeholder, allowCustom = tru
     </div>
   )
 }
+
+
+// Selector múltiple con búsqueda: casillas, la lista queda abierta mientras se eligen varias.
+// Una opción con `exclusive` (p. ej. «Todos los productos») desmarca el resto y viceversa.
+export function MultiCombo({ values, onChange, options, placeholder, emptyLabel, searchPlaceholder = 'Buscar…', allowCustom = true, disabled }) {
+  const ref = useRef(null)
+  const listRef = useRef(null)
+  const searchRef = useRef(null)
+  const [open, setOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [hi, setHi] = useState(0)
+  const [rect, setRect] = useState(null)
+
+  const norm = (t) => (t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  const q = norm(query)
+  const filtered = (options || []).filter((o) => !q || norm(o.label || o.value).includes(q))
+  const exact = (options || []).some((o) => norm(o.value) === q) || values.some((v) => norm(v) === q)
+  const custom = values.filter((v) => !(options || []).some((o) => o.value === v)).map((v) => ({ value: v, hint: 'escrito a mano' }))
+  const items = [...custom.filter((o) => !q || norm(o.value).includes(q)), ...filtered]
+  if (allowCustom && query.trim() && !exact) items.push({ value: query.trim(), label: `Agregar «${query.trim()}»`, custom: true })
+  const usable = (i) => items[i] && !items[i].disabled
+
+  const place = () => { const r = ref.current?.getBoundingClientRect(); if (r) setRect({ left: r.left, top: r.bottom + 4, width: r.width, up: window.innerHeight - r.bottom < 340 && r.top > 340, bottomUp: window.innerHeight - r.top + 4 }) }
+  const show = () => { if (disabled) return; place(); setOpen(true); setHi(Math.max(0, items.findIndex((o) => !o.disabled))) }
+  const close = () => { setOpen(false); setQuery('') }
+  const toggle = (o) => {
+    if (o.disabled) return
+    const on = values.includes(o.value)
+    if (o.exclusive) onChange(on ? [] : [o.value])
+    else {
+      const excl = (options || []).filter((x) => x.exclusive).map((x) => x.value)
+      onChange(on ? values.filter((v) => v !== o.value) : [...values.filter((v) => !excl.includes(v)), o.value])
+    }
+    if (o.custom) setQuery('')
+  }
+
+  useEffect(() => {
+    if (!open) return undefined
+    const out = (e) => { if (!ref.current?.contains(e.target) && !listRef.current?.contains(e.target)) close() }
+    const move = () => place()
+    document.addEventListener('mousedown', out)
+    window.addEventListener('resize', move)
+    window.addEventListener('scroll', move, true)
+    return () => { document.removeEventListener('mousedown', out); window.removeEventListener('resize', move); window.removeEventListener('scroll', move, true) }
+  }, [open])
+  useEffect(() => { if (open) setTimeout(() => searchRef.current?.focus(), 0) }, [open])
+  useEffect(() => { listRef.current?.querySelector('.combo-opt.hi')?.scrollIntoView({ block: 'nearest' }) }, [hi])
+
+  const step = (d) => setHi((h) => { let i = h + d; while (i >= 0 && i < items.length && !usable(i)) i += d; return i >= 0 && i < items.length ? i : h })
+  const onKey = (e) => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); if (!open) show(); else step(1) }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); step(-1) }
+    else if (e.key === 'Enter') { e.preventDefault(); if (!open) show(); else if (usable(hi)) toggle(items[hi]) }
+    else if (e.key === 'Escape') { close(); ref.current?.querySelector('input')?.focus() }
+  }
+  const labelOf = (v) => (options || []).find((o) => o.value === v)?.label || v
+  const summary = values.length === 0 ? '' : values.length <= 2 ? values.map(labelOf).join(', ') : `${labelOf(values[0])}, ${labelOf(values[1])} y ${values.length - 2} más`
+  const selectable = filtered.filter((o) => !o.disabled && !o.exclusive)
+  const allOn = selectable.length > 0 && selectable.every((o) => values.includes(o.value))
+
+  return (
+    <div className="combo combo-select" ref={ref}>
+      <input readOnly value={summary} placeholder={placeholder} disabled={disabled} onMouseDown={() => (open ? close() : show())} onKeyDown={onKey} />
+      {values.length > 0 && <button type="button" className="combo-clear" tabIndex={-1} title="Quitar todos" onClick={() => onChange([])}>×</button>}
+      <span className="combo-caret" aria-hidden>▾</span>
+      {open && rect && createPortal(
+        <div ref={listRef} className="combo-list with-search" style={{ left: rect.left, width: rect.width, ...(rect.up ? { bottom: rect.bottomUp } : { top: rect.top }) }}>
+          <div className="combo-search">
+            <input ref={searchRef} value={query} placeholder={searchPlaceholder} onChange={(e) => { setQuery(e.target.value); setHi(0) }} onKeyDown={onKey} />
+            <span className="combo-count">{values.length ? `${values.length} elegido(s)` : filtered.length}</span>
+          </div>
+          <div className="combo-scroll">
+            {items.length === 0 && <div className="combo-empty">{emptyLabel || 'Sin coincidencias'}</div>}
+            {items.map((o, i) => {
+              const on = values.includes(o.value)
+              return (
+                <div key={`${o.value}-${i}`} title={o.disabled ? o.disabledTitle || 'No disponible' : undefined}
+                  className={`combo-opt multi ${i === hi && !o.disabled ? 'hi' : ''} ${on ? 'sel' : ''} ${o.custom ? 'custom' : ''} ${o.disabled ? 'off' : ''} ${o.exclusive ? 'excl' : ''}`}
+                  onMouseEnter={() => !o.disabled && setHi(i)} onMouseDown={(e) => { e.preventDefault(); toggle(o) }}>
+                  <span className="combo-box" aria-hidden>{on || o.disabled ? '✓' : ''}</span>
+                  <span className="combo-lbl">{o.label || o.value}</span>{o.hint && <span className="combo-hint">{o.hint}</span>}
+                </div>
+              )
+            })}
+          </div>
+          <div className="combo-foot">
+            {selectable.length > 1 && (
+              <button type="button" className="link-btn" onMouseDown={(e) => {
+                e.preventDefault()
+                const vals = selectable.map((o) => o.value)
+                const excl = (options || []).filter((x) => x.exclusive).map((x) => x.value)
+                onChange(allOn ? values.filter((v) => !vals.includes(v)) : [...new Set([...values.filter((v) => !excl.includes(v)), ...vals])])
+              }}>{allOn ? 'Desmarcar' : 'Marcar'} {q ? 'los filtrados' : 'todos'} ({selectable.length})</button>
+            )}
+            <span className="spacer" />
+            <button type="button" className="btn btn-sm btn-primary" onMouseDown={(e) => { e.preventDefault(); close() }}>Listo</button>
+          </div>
+        </div>, document.body)}
+    </div>
+  )
+}
